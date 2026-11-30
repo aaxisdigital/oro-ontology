@@ -1374,6 +1374,14 @@ distance over `linkRoutes`, kept by `redrawLinks`) — and not on a tile, which 
 the new element in (`spliceIntoLink`): from → new on the line's own port (a Choice branch stays
 that branch), new → to on port 0; triggers and inner flows never splice (`canSpliceType`). While
 the ghost hovers such a line its wire group gets `is-splice-target` (green, thick, dashed).
+**MAKING ROOM** (2026-11-30): on a line whose flow-out side is EAST or SOUTH the new element takes
+the next Align spot after `from` (2×tileSize) and copies the line's anchors (`spliceAnchors`: in =
+`to`'s in-side, port 0 out = the line's side, a Choice's red port the first free side — only
+non-defaults stored), and `makeRoomAfter()` shifts `to` + everything reachable from it
+(`stepsFrom`, any port) along that side by JUST enough to keep one Align-gap after the new spot
+(nothing moves when there is room). North/west lines, a `to` not ahead of `from`, and a loop back
+to `from` keep the old plain drop (element where released, nothing moves). Other steps that end
+up overlapped are not pushed.
 Right-clicking a flow LINE offers Remove for
 that single connection (each wire ships an invisible 12px-wide hit twin — the only pointer-enabled
 part of the SVG layer — and highlights on hover). **Wire routing**: links are orthogonal polylines

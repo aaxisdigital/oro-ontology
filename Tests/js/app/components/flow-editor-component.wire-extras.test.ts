@@ -2,7 +2,7 @@ import $ from 'jquery';
 import {describe, expect, it, vi} from 'vitest';
 import FlowEditorComponent from '../../../../Resources/js-src/app/components/flow-editor-component';
 import {
-    client, configOf, createEditor, dropFromToolbox, flowRecord, flush, linksOf, mockFetch, openSettings, pointer,
+    client, configOf, createEditor, designOf, dropFromToolbox, flowRecord, flush, linksOf, mockFetch, openSettings, pointer,
     positionOf, selectedNames, st, tabTitles, tile, TOOLBOX_RECT, useFlowEditorEnv
 } from '../../helpers/flow-editor';
 
@@ -121,14 +121,84 @@ describe('OntologyFlowEditorComponent — dropping a new element on a line', () 
         ], [{from: 'a1', fromPort, to: 'b1'}]);
     }
 
-    it('splices the new element in between the two, where it was dropped', () => {
+    it('splices the new element in between the two, on the next aligned spot', () => {
         const editor = createEditor({flow: twoSteps()});
 
         dropFromToolbox('event', 240, 41);
 
         expect(linksOf(editor)).toEqual(['first:0->event-1', 'event-1:0->second']);
-        expect(positionOf('event-1')).toEqual([200, 0]);
+        // One Align-gap (2 tiles) after "first"; "second" already leaves room, so it stays.
+        expect(positionOf('event-1')).toEqual([160, 0]);
+        expect(positionOf('second')).toEqual([400, 0]);
         expect(tile('event-1').classList.contains('is-config-invalid')).toBe(true);
+    });
+
+    it('moves everything after a line pointing right, and nothing else', () => {
+        const editor = createEditor({flow: flowRecord(7, 'Main', [
+            st('t1', 'cron', 'nightly', 0, 0, CRON),
+            st('a1', 'choice', 'gate', 160, 0, {expression: 'x'}),
+            st('b1', 'logger', 'yes', 320, 0, {message: 'x'}),
+            st('c1', 'logger', 'then', 480, 0, {message: 'x'}),
+            st('n1', 'logger', 'no', 160, 160, {message: 'x'}, {inSide: 'north'}),
+            st('x1', 'logger', 'loose', 320, 320, {message: 'x'})
+        ], [
+            {from: 't1', fromPort: 0, to: 'a1'}, {from: 'a1', fromPort: 0, to: 'b1'},
+            {from: 'b1', fromPort: 0, to: 'c1'}, {from: 'a1', fromPort: 1, to: 'n1'}
+        ])});
+
+        dropFromToolbox('event', 280, 41);
+
+        expect(linksOf(editor)).toEqual(['nightly:0->gate', 'yes:0->then', 'gate:1->no', 'gate:0->event-1', 'event-1:0->yes']);
+        expect(positionOf('event-1')).toEqual([320, 0]);
+        expect([positionOf('yes'), positionOf('then')]).toEqual([[480, 0], [640, 0]]);
+        // The red branch and an unconnected step are not after the line.
+        expect([positionOf('nightly'), positionOf('gate'), positionOf('no'), positionOf('loose')])
+            .toEqual([[0, 0], [160, 0], [160, 160], [320, 320]]);
+        expect(designOf(editor).steps.find((s: any) => s.name === 'event-1')).not.toHaveProperty('outSides');
+    });
+
+    it('moves everything after a line pointing down, and the new element keeps the line straight', () => {
+        const editor = createEditor({flow: flowRecord(7, 'Main', [
+            st('a1', 'choice', 'gate', 0, 0, {expression: 'x'}),
+            st('n1', 'logger', 'no', 0, 160, {message: 'x'}, {inSide: 'north'}),
+            st('m1', 'logger', 'next', 160, 160, {message: 'x'})
+        ], [{from: 'a1', fromPort: 1, to: 'n1'}, {from: 'n1', fromPort: 0, to: 'm1'}])});
+
+        dropFromToolbox('choice', 41, 120);
+
+        expect(linksOf(editor)).toEqual(['no:0->next', 'gate:1->choice-1', 'choice-1:0->no']);
+        expect(positionOf('choice-1')).toEqual([0, 160]);
+        expect([positionOf('no'), positionOf('next')]).toEqual([[0, 320], [160, 320]]);
+        // In from above, on down along its green port; the red one takes the first free side.
+        const added = designOf(editor).steps.find((s: any) => s.name === 'choice-1');
+        expect([added.inSide, added.outSides]).toEqual(['north', ['south', 'east']]);
+    });
+
+    it('keeps the plain drop on a line pointing up, moving nothing', () => {
+        const editor = createEditor({flow: flowRecord(7, 'Main', [
+            st('a1', 'logger', 'low', 0, 240, {message: 'x'}, {outSides: ['north']}),
+            st('b1', 'logger', 'high', 0, 0, {message: 'x'}, {inSide: 'south'})
+        ], [{from: 'a1', fromPort: 0, to: 'b1'}])});
+
+        dropFromToolbox('event', 41, 160);
+
+        expect(linksOf(editor)).toEqual(['low:0->event-1', 'event-1:0->high']);
+        expect(positionOf('event-1')).toEqual([0, 120]);
+        expect([positionOf('low'), positionOf('high')]).toEqual([[0, 240], [0, 0]]);
+    });
+
+    it('keeps the plain drop when the steps after the line lead back to its start', () => {
+        const editor = createEditor({flow: flowRecord(7, 'Main', [
+            st('a1', 'logger', 'first', 0, 0, {message: 'x'}, {inSide: 'south'}),
+            st('b1', 'logger', 'second', 160, 0, {message: 'x'}),
+            st('c1', 'logger', 'third', 160, 240, {message: 'x'}, {outSides: ['west']})
+        ], [{from: 'a1', fromPort: 0, to: 'b1'}, {from: 'b1', fromPort: 0, to: 'c1'}, {from: 'c1', fromPort: 0, to: 'a1'}])});
+
+        dropFromToolbox('event', 120, 41);
+
+        expect(linksOf(editor)).toEqual(['second:0->third', 'third:0->first', 'first:0->event-1', 'event-1:0->second']);
+        expect(positionOf('event-1')).toEqual([80, 0]);
+        expect([positionOf('second'), positionOf('third')]).toEqual([[160, 0], [160, 240]]);
     });
 
     it('keeps a Choice\'s branch: the new element takes the line\'s port', () => {

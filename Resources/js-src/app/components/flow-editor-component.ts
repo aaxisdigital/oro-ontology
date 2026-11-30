@@ -5800,17 +5800,100 @@ class OntologyFlowEditorComponent extends BaseComponent {
     }
 
     /**
-     * A toolbox drop ON a line: the new element goes where it was dropped and the line now runs
-     * through it — from → new (the line's own port, so a Choice's branch stays its branch) and
-     * new → to (its first output; a Choice continues on its green, matched branch).
+     * A toolbox drop ON a line: the line now runs through the new element — from → new (the
+     * line's own port, so a Choice's branch stays its branch) and new → to (its first output; a
+     * Choice continues on its green, matched branch).
+     *
+     * On a line leaving its element to the RIGHT (east) or DOWN (south) the chain stays aligned:
+     * the new element takes the next Align spot after `from` and copies the line's anchors, and
+     * `to` with everything after it moves the same way by just enough room for one Align-gap
+     * ({@see makeRoomAfter}). Any other line — leaving north/west, pointing back, or closing a
+     * loop — keeps the plain drop: the element lands where it was released.
      */
     private spliceIntoLink(type: string, link: FlowLink, x: number, y: number): PlacedStep {
-        const added = this.addStep(type, x, y);
+        const from = this.stepById(link.from);
+        const to = this.stepById(link.to);
+        const side = from ? this.outSideOf(from, link.fromPort) : null;
+        const room = from && to && (side === 'east' || side === 'south') ? this.makeRoomAfter(from, to, side) : null;
+        const added = room
+            ? this.addStep(type, room.x, room.y, undefined, undefined, undefined, this.spliceAnchors(type, side as AnchorSide, this.inSideOf(to as PlacedStep)))
+            : this.addStep(type, x, y);
         this.links = this.links.filter(l => l !== link);
         this.links.push({from: link.from, fromPort: link.fromPort, to: added.id});
         this.links.push({from: added.id, fromPort: 0, to: link.to});
         this.redrawLinks();
         return added;
+    }
+
+    /**
+     * Frees the Align spot after `from` along `side` (east or south) for a spliced element and
+     * returns it. `to` and every step reachable from it shift along `side` by just enough to sit
+     * one Align-gap past that spot (nothing moves when there is room already). Null — nothing
+     * moved — when `to` is not ahead of `from` along `side`, or when the steps after `to` lead
+     * back to `from` (a loop would drag the line's own start along).
+     */
+    private makeRoomAfter(from: PlacedStep, to: PlacedStep, side: 'east' | 'south'): {x: number; y: number} | null {
+        const east = side === 'east';
+        if (east ? to.x <= from.x : to.y <= from.y) {
+            return null;
+        }
+        const after = this.stepsFrom(to);
+        if (after.has(from)) {
+            return null;
+        }
+        const stepGap = 2 * this.tileSize; // one tile + one tile-wide gap, same as Align
+        const spot = this.place(from.x + (east ? stepGap : 0), from.y + (east ? 0 : stepGap));
+        const shift = east ? spot.x + stepGap - to.x : spot.y + stepGap - to.y;
+        if (shift > 0) {
+            after.forEach(s => {
+                s.x += east ? shift : 0;
+                s.y += east ? 0 : shift;
+                s.el.style.left = `${s.x}px`;
+                s.el.style.top = `${s.y}px`;
+            });
+        }
+        return spot;
+    }
+
+    /** `start` and every step its lines lead to, on any port (each step once). */
+    private stepsFrom(start: PlacedStep): Set<PlacedStep> {
+        const seen = new Set<PlacedStep>([start]);
+        const queue = [start];
+        while (queue.length) {
+            const current = queue.shift() as PlacedStep;
+            this.links.filter(l => l.from === current.id).forEach(l => {
+                const next = this.stepById(l.to);
+                if (next && !seen.has(next)) {
+                    seen.add(next);
+                    queue.push(next);
+                }
+            });
+        }
+        return seen;
+    }
+
+    /**
+     * The anchors of an element spliced into a straight east/south line: the line keeps arriving
+     * at the side it arrived at before (`to`'s in-side) and leaves along the same `side`; a
+     * Choice's red port takes the first side still free. Only non-default sides are returned
+     * (defaults stay implicit, as everywhere), and a collision keeps the defaults.
+     */
+    private spliceAnchors(type: string, side: AnchorSide, inSide: AnchorSide): {inSide?: AnchorSide; outSides?: AnchorSide[]} | undefined {
+        const outs: AnchorSide[] = [side];
+        if (portCount(type) > 1) {
+            const free = (['south', 'east', 'west', 'north'] as AnchorSide[]).find(s => s !== side && s !== inSide);
+            outs.push(free as AnchorSide);
+        }
+        if (outs.includes(inSide)) {
+            return undefined;
+        }
+        const defaults: AnchorSide[] = ['east', 'south'];
+        const changed = outs.some((s, port) => s !== defaults[port]);
+        const anchors = {
+            ...(inSide !== 'west' ? {inSide} : {}),
+            ...(changed ? {outSides: outs} : {})
+        };
+        return Object.keys(anchors).length ? anchors : undefined;
     }
 
     /** Highlights the line a toolbox drop at this pointer position would splice into (none over a tile). */
