@@ -64,6 +64,13 @@ final class StandardLibrary
         $env->define('namesOf', Value::func(fn(array $args) => self::keys($args[0])));
         $env->define('values', Value::func(fn(array $args) => self::values($args[0])));
         $env->define('entries', Value::func(fn(array $args) => self::entries($args[0])));
+        // dw::Core names (DataWeave 2.3). Keys carry no attributes at runtime, so keysOf gives the
+        // same strings as namesOf and entriesOf reports `attributes: null`. Unlike DataWeave, a
+        // non-object (null included) gives [] like the functions above, because map/filter here
+        // reject null.
+        $env->define('keysOf', Value::func(fn(array $args) => self::keys($args[0])));
+        $env->define('valuesOf', Value::func(fn(array $args) => self::values($args[0])));
+        $env->define('entriesOf', Value::func(fn(array $args) => self::entries($args[0], true)));
 
         // Type checking
         $env->define('isBlank', Value::func(fn(array $args) => Value::boolean(
@@ -608,7 +615,7 @@ final class StandardLibrary
         return Value::array(array_map(fn($pair) => $pair[1], $obj->data));
     }
 
-    private static function entries(Value $obj): Value
+    private static function entries(Value $obj, bool $withAttributes = false): Value
     {
         if ($obj->type !== ValueType::Object) {
             return Value::array([]);
@@ -616,6 +623,7 @@ final class StandardLibrary
         return Value::array(array_map(fn($pair) => Value::object([
             [Value::string('key'), $pair[0]],
             [Value::string('value'), $pair[1]],
+            ...($withAttributes ? [[Value::string('attributes'), Value::null()]] : []),
         ]), $obj->data));
     }
 
