@@ -198,9 +198,9 @@ describe('OntologyFlowEditorComponent — debug breakpoints', () => {
         window.localStorage.setItem(STORE, JSON.stringify({20: ['a'], 21: ['b'], 30: ['c']}));
         const spy = mockFetch({
             aaxis_ontology_flow_list: {body: {records: [
-                {id: 20, name: 'Child', type: 'subflow', steps: [{type: 'sub_flow', name: 'deeper', config: {subflow: 21}}]},
-                {id: 21, name: 'Grandchild', type: 'subflow', steps: []},
-                {id: 30, name: 'Unrelated', type: 'subflow', steps: []}
+                {id: 20, name: 'Child', type: 'subflow', design: {version: 3, steps: [{id: 'd', type: 'sub_flow', name: 'deeper', config: {subflow: 21}}], layout: {d: {x: 0, y: 0}}}},
+                {id: 21, name: 'Grandchild', type: 'subflow', design: null},
+                {id: 30, name: 'Unrelated', type: 'subflow', design: null}
             ]}},
             aaxis_ontology_flow_debug_step: queue(tick(), tick({index: 1}))
         });
@@ -220,8 +220,8 @@ describe('OntologyFlowEditorComponent — debug breakpoints', () => {
         window.localStorage.setItem(STORE, JSON.stringify({7: ['l1'], 20: ['a'], 30: ['c']}));
         const spy = mockFetch({
             aaxis_ontology_flow_list: {body: {records: [
-                {id: 20, name: 'Child', type: 'subflow', steps: []},
-                {id: 30, name: 'Other', type: 'subflow', steps: []}
+                {id: 20, name: 'Child', type: 'subflow', design: null},
+                {id: 30, name: 'Other', type: 'subflow', design: null}
             ]}},
             aaxis_ontology_flow_debug_step: queue(tick())
         });
@@ -238,7 +238,7 @@ describe('OntologyFlowEditorComponent — debug breakpoints', () => {
         window.localStorage.setItem(STORE, JSON.stringify({20: ['w']}));
         mockFetch({
             aaxis_ontology_flow_list: {body: {records: [
-                {id: 20, name: 'Child', type: 'subflow', steps: [], design: {version: 2, steps: [
+                {id: 20, name: 'Child', type: 'subflow', design: {version: 2, steps: [
                     st('s', 'subflow', 'child', 0, 0, {enabled: true}), st('w', 'logger', 'work', 200, 0, {message: 'x'})
                 ], links: [{from: 's', fromPort: 0, to: 'w'}]}}
             ]}},

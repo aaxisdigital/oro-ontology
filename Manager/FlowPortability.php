@@ -19,9 +19,13 @@ use Symfony\Contracts\Translation\TranslatorInterface;
  * ids — with TWO exceptions: connector steps hold the numeric connector id and Call Subflow steps
  * the numeric target-flow id, both meaningless in another database. Export therefore rewrites
  * every `connector` id into a `connectorRef` {name, type, system} descriptor and every `subflow`
- * id into a `subflowRef` {name} descriptor (flow names are unique — in BOTH `steps` and
- * `design.steps`, which each carry their own copy of every config), and import resolves the
- * descriptors back to local ids. For a subflow that means the referenced subflow must exist HERE
+ * id into a `subflowRef` {name} descriptor (flow names are unique) inside `design.steps` — the
+ * flow's one copy of its steps ({@see FlowDesign}) — and import resolves the descriptors back to
+ * local ids.
+ *
+ * Document versions: 2 (current) carries `flow: {name, type, design}`; 1 (before the design held
+ * the only copy) carried `steps` + a v2 `design` — still importable: the two must agree, and the
+ * design is upgraded. For a subflow that means the referenced subflow must exist HERE
  * by that name already: import the subflows first, their callers after.
  *
  * Entities travel as names, so the document also carries a manifest of the referenced entities
@@ -35,7 +39,10 @@ use Symfony\Contracts\Translation\TranslatorInterface;
 class FlowPortability
 {
     public const string FORMAT = 'aaxis-ontology-flow';
-    public const int VERSION = 1;
+    public const int VERSION = 2;
+
+    /** Document versions import still reads (1 = the separate steps copy + a v2 design). */
+    private const array READABLE_VERSIONS = [1, 2];
 
     /** Step config keys naming an entity — both are needed to identify one. */
     private const string KEY_SYSTEM = 'system';
@@ -60,8 +67,7 @@ class FlowPortability
     public function export(OntologyFlow $flow): array
     {
         $errors = [];
-        $steps = $this->rewriteStepList($flow->getSteps(), $errors);
-        $design = $flow->getDesign();
+        $design = FlowDesign::upgrade($flow->getDesign());
         if (\is_array($design) && \is_array($design['steps'] ?? null)) {
             $design['steps'] = $this->rewriteStepList($design['steps'], $errors);
         }
@@ -73,7 +79,7 @@ class FlowPortability
         // when the entity is already missing locally: names still travel, so the export stays
         // usable and the import reports what it cannot match.
         $manifest = [];
-        foreach ($this->entityRefs($flow->getSteps(), $flow->getDesign()) as [$systemName, $entityName]) {
+        foreach ($this->entityRefs($design) as [$systemName, $entityName]) {
             $manifest[] = [
                 'system' => $systemName,
                 'entity' => $entityName,
@@ -88,7 +94,6 @@ class FlowPortability
             'flow' => [
                 'name' => $flow->getName(),
                 'type' => $flow->getType(),
-                'steps' => $steps,
                 'design' => $design,
             ],
             'entities' => $manifest,
@@ -107,7 +112,7 @@ class FlowPortability
         if (!\is_array($document) || array_is_list($document) || ($document['format'] ?? null) !== self::FORMAT) {
             throw new FlowImportException([$this->trans('invalid_format')]);
         }
-        if (($document['version'] ?? null) !== self::VERSION) {
+        if (!\in_array($document['version'] ?? null, self::READABLE_VERSIONS, true)) {
             throw new FlowImportException([$this->trans('unsupported_version', [
                 '{{ version }}' => \is_scalar($document['version'] ?? null) ? (string) $document['version'] : '?',
                 '{{ supported }}' => (string) self::VERSION,
@@ -125,38 +130,33 @@ class FlowPortability
         } elseif ($this->doctrine->getRepository(OntologyFlow::class)->findOneBy(['name' => $name]) !== null) {
             $errors[] = $this->trans('name_taken', ['{{ name }}' => $name]);
         }
-        [$steps, $design] = $this->checkDefinition($flowData, $errors);
+        $design = $this->checkDefinition($flowData, $errors);
 
         // Resolve references against THIS environment, collecting every mismatch.
-        $connectorIds = $this->resolveConnectors($steps, $design, $errors);
-        $subflowIds = $this->resolveSubflows($steps, $design, $errors);
-        $this->checkEntities($steps, $design, $document['entities'] ?? null, $errors);
+        $connectorIds = $this->resolveConnectors($design, $errors);
+        $subflowIds = $this->resolveSubflows($design, $errors);
+        $this->checkEntities($design, $document['entities'] ?? null, $errors);
 
         if ($errors !== []) {
             throw new FlowImportException(array_values(array_unique($errors)));
         }
 
-        $importedSteps = $this->applySubflowIds(
-            $this->applyConnectorIds(\is_array($steps) ? $steps : [], $connectorIds),
-            $subflowIds
-        );
         if (\is_array($design) && \is_array($design['steps'] ?? null)) {
             $design['steps'] = $this->applySubflowIds($this->applyConnectorIds($design['steps'], $connectorIds), $subflowIds);
         }
 
-        return $this->storeFlow($name, $importedSteps, $design);
+        return $this->storeFlow($name, $design);
     }
 
     /**
-     * The document's step list and canvas design, recording what makes them unusable: the wrong
-     * shape, another canvas version, the two disagreeing, or RAW connector/subflow ids.
+     * The document's design in the current shape, recording what makes it unusable: the wrong
+     * shape, another canvas version, a version-1 document whose separate `steps` copy disagrees
+     * with its design, or RAW connector/subflow ids. Null when there is none (or it is unusable).
      *
      * @param array<string, mixed> $flowData
      * @param array<int, string>   $errors
-     *
-     * @return array{0: mixed, 1: mixed} [steps, design] — each null when unusable
      */
-    private function checkDefinition(array $flowData, array &$errors): array
+    private function checkDefinition(array $flowData, array &$errors): mixed
     {
         $steps = $flowData['steps'] ?? null;
         if ($steps !== null && !\is_array($steps)) {
@@ -168,6 +168,14 @@ class FlowPortability
             $errors[] = $this->trans('invalid_format');
             $design = null;
         }
+        // Version-1 documents carried the steps twice: the logical steps decided type/triggerType
+        // (so, scheduling) while the canvas steps executed — a document where they disagree is
+        // not importable. Then the design is brought to the current shape (from the steps alone
+        // when a document has no design).
+        if (\is_array($design) && $steps !== null && !$this->stepsAgree($steps, $design['steps'] ?? null)) {
+            $errors[] = $this->trans('steps_design_mismatch');
+        }
+        $design = FlowDesign::upgrade($design, $steps);
         // A design of another canvas version would still be scheduled and executed (the runner
         // reads design.steps) while the editor refuses it as corrupted and opens empty — an
         // uneditable running flow. Refuse the file instead.
@@ -177,17 +185,11 @@ class FlowPortability
                 '{{ supported }}' => (string) OntologyFlow::DESIGN_VERSION,
             ]);
         }
-        // The logical steps decide type/triggerType (so, scheduling) while the canvas steps are
-        // what actually executes: a document where they disagree is not importable.
-        if (\is_array($design) && !$this->stepsAgree($steps, $design['steps'] ?? null)) {
-            $errors[] = $this->trans('steps_design_mismatch');
-        }
-
         // A document must never smuggle in a RAW connector or subflow id: it would silently point
         // at whatever those ids happen to be here. Export always replaces both with descriptors.
         // Each is reported once, in the order first met.
         $pending = ['connector' => 'raw_connector_id', 'subflow' => 'raw_subflow_id'];
-        foreach ($this->allConfigs($steps, $design) as $config) {
+        foreach ($this->allConfigs($design) as $config) {
             $raw = array_intersect_key($pending, $config);
             if (self::computedSubflow($config)) {
                 // A DWL expression NAMING the subflow, not an id: names travel as they are.
@@ -199,21 +201,21 @@ class FlowPortability
             }
         }
 
-        return [$steps, $design];
+        return \is_array($design) ? $design : null;
     }
 
     /**
-     * Validates the resolved steps like an editor save and stores the flow — always DISABLED.
+     * Validates the resolved design like an editor save and stores the flow — always DISABLED.
      *
-     * @param array<int, mixed> $importedSteps the steps with local connector/subflow ids
+     * @param array<string, mixed>|null $design the design with local connector/subflow ids
      */
-    private function storeFlow(string $name, array $importedSteps, mixed $design): OntologyFlow
+    private function storeFlow(string $name, ?array $design): OntologyFlow
     {
         // The imported steps must clear exactly the bar an editor save clears — otherwise a file
         // could store a flow the editor or the executor chokes on. Run it AFTER the connector ids
         // are back, since the step rules require a resolved connector.
-        $normalized = $this->stepValidator->normalize($importedSteps);
-        if ($normalized === null) {
+        $normalized = $design === null ? [] : $this->stepValidator->normalize($design['steps'] ?? null);
+        if ($normalized === null || ($design !== null && FlowDesign::problem($design) !== null)) {
             throw new FlowImportException([$this->trans('invalid_steps')]);
         }
         $stepErrors = $this->stepValidator->validate($normalized);
@@ -239,15 +241,13 @@ class FlowPortability
         }
         $flow->setName($name);
         // Requirement: an imported flow never starts running on the strength of a file. Enabled
-        // now LIVES on the trigger step's config, so the flag is forced off there (steps AND
-        // design copies) — the column below only mirrors it.
-        $importedSteps = $this->disableTrigger($importedSteps);
-        if (\is_array($design) && \is_array($design['steps'] ?? null)) {
+        // LIVES on the trigger step's config, so the flag is forced off there — the column below
+        // only mirrors it.
+        if ($design !== null) {
             $design['steps'] = $this->disableTrigger($design['steps']);
         }
         $flow->setEnabled(false);
-        $flow->setSteps($importedSteps === [] ? null : $importedSteps);
-        $flow->setDesign(\is_array($design) ? $design : null);
+        $flow->setDesign($design);
         // Never trust the document's type: derive it, exactly as a normal save does.
         $flow->setType(OntologyFlow::computeType($flow->getSteps()));
         $flow->setTriggerType(OntologyFlow::computeTriggerType($flow->getSteps()));
@@ -344,10 +344,10 @@ class FlowPortability
      *
      * @return array<string, array{0: string, 1: string}>
      */
-    private function entityRefs(mixed $steps, mixed $design): array
+    private function entityRefs(mixed $design): array
     {
         $refs = [];
-        foreach ($this->allConfigs($steps, $design) as $config) {
+        foreach ($this->allConfigs($design) as $config) {
             if (($config['system_dwl'] ?? false) === true || ($config['entity_dwl'] ?? false) === true) {
                 continue;
             }
@@ -362,22 +362,16 @@ class FlowPortability
     }
 
     /**
-     * Every step config in both copies (the logical steps and the editor design).
+     * Every step config of the design.
      *
      * @return array<int, array<string, mixed>>
      */
-    private function allConfigs(mixed $steps, mixed $design): array
+    private function allConfigs(mixed $design): array
     {
-        $lists = [\is_array($steps) ? $steps : []];
-        if (\is_array($design) && \is_array($design['steps'] ?? null)) {
-            $lists[] = $design['steps'];
-        }
         $configs = [];
-        foreach ($lists as $list) {
-            foreach ($list as $step) {
-                if (\is_array($step) && \is_array($step['config'] ?? null)) {
-                    $configs[] = $step['config'];
-                }
+        foreach (\is_array($design) && \is_array($design['steps'] ?? null) ? $design['steps'] : [] as $step) {
+            if (\is_array($step) && \is_array($step['config'] ?? null)) {
+                $configs[] = $step['config'];
             }
         }
 
@@ -392,10 +386,10 @@ class FlowPortability
      *
      * @return array<string, int>
      */
-    private function resolveConnectors(mixed $steps, mixed $design, array &$errors): array
+    private function resolveConnectors(mixed $design, array &$errors): array
     {
         $resolved = [];
-        foreach ($this->allConfigs($steps, $design) as $config) {
+        foreach ($this->allConfigs($design) as $config) {
             $ref = $config['connectorRef'] ?? null;
             if (!\is_array($ref) || isset($resolved[self::connectorKey($ref)])) {
                 continue;
@@ -456,10 +450,10 @@ class FlowPortability
      *
      * @return array<string, int> trimmed name => local flow id
      */
-    private function resolveSubflows(mixed $steps, mixed $design, array &$errors): array
+    private function resolveSubflows(mixed $design, array &$errors): array
     {
         $resolved = [];
-        foreach ($this->allConfigs($steps, $design) as $config) {
+        foreach ($this->allConfigs($design) as $config) {
             $ref = $config['subflowRef'] ?? null;
             if (!\is_array($ref)) {
                 continue;
@@ -494,7 +488,7 @@ class FlowPortability
      * @param mixed              $manifest the document's entity manifest (non-arrays ignored)
      * @param array<int, string> $errors
      */
-    private function checkEntities(mixed $steps, mixed $design, mixed $manifest, array &$errors): void
+    private function checkEntities(mixed $design, mixed $manifest, array &$errors): void
     {
         $expectedAttribute = [];
         foreach (array_filter(\is_array($manifest) ? $manifest : [], '\is_array') as $row) {
@@ -507,7 +501,7 @@ class FlowPortability
 
         // Driven by what the STEPS actually reference, so a doctored/short manifest cannot hide a
         // reference from validation.
-        foreach ($this->entityRefs($steps, $design) as $key => [$systemName, $entityName]) {
+        foreach ($this->entityRefs($design) as $key => [$systemName, $entityName]) {
             $entity = $this->findEntity($systemName, $entityName);
             if ($entity === null) {
                 $errors[] = $this->trans('entity_missing', [
@@ -595,7 +589,7 @@ class FlowPortability
     }
 
     /**
-     * Do the logical steps and the canvas steps describe the same flow? Compared by the (type,
+     * Version-1 documents: do the logical steps and the canvas steps describe the same flow? Compared by the (type,
      * name) multiset — coordinates and key order are cosmetic, but a difference here means the
      * flow would be SCHEDULED from one definition and EXECUTED from the other.
      */

@@ -2,7 +2,7 @@ import {describe, expect, it, vi} from 'vitest';
 import messenger from 'oroui/js/messenger';
 import FlowEditorComponent from '../../../../Resources/js-src/app/components/flow-editor-component';
 import {
-    client, createEditor, design, designOf, dragPort, flowRecord, linksOf, pointer, root, st, tile, useFlowEditorEnv
+    client, createEditor, design, designOf, dragPort, flowRecord, linksOf, pointer, root, st, tile, useFlowEditorEnv, placedOf
 } from '../../helpers/flow-editor';
 
 vi.mock('aaxiscommon/js/app/widgets/dialog', async () => (await import('../../helpers/flow-editor')).dialogModule());
@@ -103,7 +103,7 @@ describe('OntologyFlowEditorComponent — drawing links', () => {
     });
 
     it('treats the start marker as the step\'s one incoming line', () => {
-        const editor = createEditor({flow: {id: 2, name: 'S', enabled: true, type: 'subflow', steps: [],
+        const editor = createEditor({flow: {id: 2, name: 'S', enabled: true, type: 'subflow',
             design: design([st('a', 'logger', 'a', 0, 0), st('b', 'logger', 'b', 300, 0)], [], 'b')}});
 
         dragPort('a', 0, 340, 40);
@@ -141,15 +141,15 @@ describe('OntologyFlowEditorComponent — drawing links', () => {
         const editor = createEditor({flow: base()});
 
         dragPort('tick', 0, 40, 78); // near the bottom edge
-        expect(designOf(editor).steps[0].outSides).toEqual(['south']);
+        expect(placedOf(editor)[0].outSides).toEqual(['south']);
         expect(root(editor).find('[data-role="save"]').prop('disabled')).toBe(false);
 
         dragPort('pick', 0, 40, 378); // south is the false port's side → unchanged
-        expect(designOf(editor).steps[3].outSides).toBeUndefined();
+        expect(placedOf(editor)[3].outSides).toBeUndefined();
         dragPort('pick', 0, 79, 340); // already east → unchanged
-        expect(designOf(editor).steps[3].outSides).toBeUndefined();
+        expect(placedOf(editor)[3].outSides).toBeUndefined();
         dragPort('pick', 1, 40, 302); // north is free
-        expect(designOf(editor).steps[3].outSides).toEqual([undefined, 'north']);
+        expect(placedOf(editor)[3].outSides).toEqual([undefined, 'north']);
     });
 
     it('ignores a secondary-button press on a port', () => {
@@ -199,7 +199,7 @@ describe('OntologyFlowEditorComponent — re-routing an existing link by its arr
         relink('t', ...client(340, 2));
 
         expect(linksOf(editor)).toEqual(['x:0->b', 'tick:0->a']);
-        expect(designOf(editor).steps[1].inSide).toBe('north');
+        expect(placedOf(editor)[1].inSide).toBe('north');
         expect([grip('t').getAttribute('cx'), grip('t').getAttribute('cy')]).toEqual(['340', '-2']);
     });
 
@@ -315,7 +315,7 @@ describe('OntologyFlowEditorComponent — wire routing', () => {
     });
 
     it('draws the start marker as a short arrow into the step\'s in side', () => {
-        createEditor({flow: {id: 2, name: 'S', enabled: true, type: 'subflow', steps: [],
+        createEditor({flow: {id: 2, name: 'S', enabled: true, type: 'subflow',
             design: design([st('a', 'logger', 'a', 300, 300, null, {inSide: 'north'})], [], 'a')}});
 
         const arrow = document.querySelector('[data-role="start-group"] [data-role="wire"]')!;
@@ -324,7 +324,7 @@ describe('OntologyFlowEditorComponent — wire routing', () => {
     });
 
     it('keeps the start arrow inside the canvas near its edge', () => {
-        createEditor({flow: {id: 2, name: 'S', enabled: true, type: 'subflow', steps: [],
+        createEditor({flow: {id: 2, name: 'S', enabled: true, type: 'subflow',
             design: design([st('a', 'logger', 'a', 0, 0)], [], 'a')}});
 
         expect(document.querySelector('[data-role="start-group"] [data-role="wire"]')!.getAttribute('d')).toBe('M 2 40 L -2 40');

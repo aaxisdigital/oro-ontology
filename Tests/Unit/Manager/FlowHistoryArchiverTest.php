@@ -27,7 +27,7 @@ class FlowHistoryArchiverTest extends TestCase
     {
         $this->connection->expects(self::never())->method('fetchOne');
 
-        $this->archiver->archiveIfExecuted(1, 'F', [['a' => 1]], ['v' => 2], [['a' => 1]], ['v' => 2]);
+        $this->archiver->archiveIfExecuted(1, 'F', ['v' => 3], ['v' => 3]);
     }
 
     /**
@@ -39,7 +39,7 @@ class FlowHistoryArchiverTest extends TestCase
         $this->connection->expects(self::never())->method('fetchAssociative');
         $this->connection->expects(self::never())->method('executeStatement');
 
-        $this->archiver->archiveIfExecuted(1, 'F', null, null, [['a' => 1]], null);
+        $this->archiver->archiveIfExecuted(1, 'F', null, ['v' => 3]);
     }
 
     public static function neverRan(): array
@@ -53,7 +53,7 @@ class FlowHistoryArchiverTest extends TestCase
         $this->connection->method('fetchAssociative')->willReturn(['version' => 3, 'last_executed' => '2026-01-01 10:00:00']);
         $this->connection->expects(self::never())->method('executeStatement');
 
-        $this->archiver->archiveIfExecuted(1, 'F', [], null, [['a' => 1]], null);
+        $this->archiver->archiveIfExecuted(1, 'F', ['v' => 3, 'old' => true], ['v' => 3]);
     }
 
     public function testArchivesTheReplacedRevisionAsTheNextVersion(): void
@@ -65,22 +65,22 @@ class FlowHistoryArchiverTest extends TestCase
         $this->connection->expects(self::once())->method('executeStatement')->with(
             self::stringContains('INSERT INTO aaxis_ontology_flow_history'),
             self::callback(static fn (array $p): bool => $p[0] === 7 && $p[1] === 4 && $p[2] === 'Orders'
-                && $p[3] === '[{"type":"cron"}]' && $p[4] === '{"version":2}' && $p[5] === '2026-02-01 09:00:00'
-                && preg_match('/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/', $p[6]) === 1)
+                && $p[3] === '{"version":3}' && $p[4] === '2026-02-01 09:00:00'
+                && preg_match('/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/', $p[5]) === 1)
         );
 
-        $this->archiver->archiveIfExecuted(7, 'Orders', [['type' => 'cron']], ['version' => 2], [], null);
+        $this->archiver->archiveIfExecuted(7, 'Orders', ['version' => 3], null);
     }
 
-    public function testTheFirstArchiveIsVersionOneAndKeepsNullCopies(): void
+    public function testTheFirstArchiveIsVersionOneAndKeepsANullDesign(): void
     {
         $this->connection->method('fetchOne')->willReturn('2026-02-01 09:00:00');
         $this->connection->method('fetchAssociative')->willReturn(false);
         $this->connection->expects(self::once())->method('executeStatement')->with(
             self::anything(),
-            self::callback(static fn (array $p): bool => $p[1] === 1 && $p[3] === null && $p[4] === null)
+            self::callback(static fn (array $p): bool => $p[1] === 1 && $p[3] === null && \count($p) === 6)
         );
 
-        $this->archiver->archiveIfExecuted(7, 'Orders', null, null, [['type' => 'cron']], null);
+        $this->archiver->archiveIfExecuted(7, 'Orders', null, ['version' => 3]);
     }
 }

@@ -63,6 +63,13 @@ class FlowStepValidator
     ) {
     }
 
+    /**
+     * The step DEFINITIONS of a design (or an import document) as [{type, name, config}] — names
+     * trimmed; null when the list or any step is malformed (unknown type, empty or over-long name,
+     * a config that is not an object). Ids and any layout keys are not this check's business.
+     *
+     * @return array<int, array{type: string, name: string, config: array<string, mixed>|null}>|null
+     */
     public function normalize(mixed $raw): ?array
     {
         if ($raw === null) {
@@ -77,7 +84,7 @@ class FlowStepValidator
     }
 
     /**
-     * @return array{type: string, name: string, x: int, y: int, config: array<string, mixed>|null}|null
+     * @return array{type: string, name: string, config: array<string, mixed>|null}|null
      *         null when the step is malformed
      */
     private function normalizeStep(mixed $step): ?array
@@ -86,19 +93,12 @@ class FlowStepValidator
         $config = $step['config'] ?? null;
         if (!\is_array($step) || !\in_array($step['type'] ?? null, OntologyFlow::STEP_TYPES, true)
             || $name === '' || mb_strlen($name) > 64
-            || !is_numeric($step['x'] ?? null) || !is_numeric($step['y'] ?? null)
             || ($config !== null && (!\is_array($config) || array_is_list($config)))
         ) {
             return null;
         }
 
-        return [
-            'type' => (string) $step['type'],
-            'name' => $name,
-            'x' => max(0, (int) $step['x']),
-            'y' => max(0, (int) $step['y']),
-            'config' => $config,
-        ];
+        return ['type' => (string) $step['type'], 'name' => $name, 'config' => $config];
     }
 
     /**

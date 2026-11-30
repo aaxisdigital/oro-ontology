@@ -6,7 +6,7 @@ import pageStateChecker from 'oronavigation/js/app/services/page-state-checker';
 import FlowEditorComponent from '../../../../Resources/js-src/app/components/flow-editor-component';
 import {
     createEditor, design, designOf, flowRecord, flush, mockFetch, root, simpleFlow, st, tabTitles, tile, tileNames,
-    useFlowEditorEnv
+    useFlowEditorEnv, placedOf
 } from '../../helpers/flow-editor';
 
 vi.mock('aaxiscommon/js/app/widgets/dialog', async () => (await import('../../helpers/flow-editor')).dialogModule());
@@ -60,16 +60,54 @@ describe('OntologyFlowEditorComponent — loading a flow', () => {
         expect(mediator.off).toHaveBeenCalledWith('page:beforeRefresh', expect.any(Function));
     });
 
-    it('rebuilds the canvas from the logical steps when the flow has no design (unknown types skipped)', () => {
-        createEditor({flow: {id: 3, name: 'Legacy', enabled: true, type: 'flow', design: null, steps: [
-            {type: 'cron', name: 'tick', x: 12, y: 17},
-            {type: 'removed_type', name: 'gone', x: 0, y: 0},
-            {type: 'logger', name: 'log', x: 100, y: 0}
-        ]}});
+    it('opens a flow without a design on an empty canvas', () => {
+        createEditor({flow: {id: 3, name: 'Empty', enabled: true, type: 'subflow', design: null}});
+
+        expect(tileNames()).toEqual([]);
+        expect(messenger.notificationFlashMessage).not.toHaveBeenCalled();
+    });
+
+    it('reads the stored document: definitions, and the layout keyed by step id', () => {
+        const editor = createEditor({flow: {id: 3, name: 'A', enabled: true, type: 'flow', design: {
+            version: 3,
+            steps: [{id: 't', type: 'cron', name: 'tick', config: {enabled: true}}, {id: 'l', type: 'logger', name: 'log', config: null}],
+            links: [{from: 't', fromPort: 0, to: 'l'}],
+            start: null,
+            layout: {t: {x: 12, y: 17}, l: {x: 160, y: 0, inSide: 'north'}}
+        }}});
 
         expect(tileNames()).toEqual(['tick', 'log']);
-        expect(tile('tick').style.left).toBe('10px');
-        expect(tile('tick').style.top).toBe('20px');
+        expect([tile('tick').style.left, tile('tick').style.top]).toEqual(['10px', '20px']);
+        // Saved back in the same shape: nothing about drawing inside a definition.
+        expect(designOf(editor)).toEqual({
+            version: 3,
+            steps: [{id: 't', type: 'cron', name: 'tick', config: {enabled: true}}, {id: 'l', type: 'logger', name: 'log', config: null}],
+            links: [{from: 't', fromPort: 0, to: 'l'}],
+            start: null,
+            layout: {t: {x: 10, y: 20}, l: {x: 160, y: 0, inSide: 'north'}}
+        });
+    });
+
+    it('still reads a version-2 design (positions inside the steps)', () => {
+        const editor = createEditor({flow: {id: 3, name: 'A', enabled: true, type: 'flow', design: {
+            version: 2,
+            steps: [{id: 't', type: 'cron', name: 'tick', x: 40, y: 0, config: {enabled: true}, outSides: ['south']}],
+            links: [],
+            toolbox: {x: 1, y: 2, visible: true}
+        }}});
+
+        expect(tileNames()).toEqual(['tick']);
+        expect(designOf(editor).layout).toEqual({t: {x: 40, y: 0, outSides: ['south']}});
+        expect(designOf(editor).steps).toEqual([{id: 't', type: 'cron', name: 'tick', config: {enabled: true}}]);
+    });
+
+    it('reports a step without a position as corrupted', () => {
+        createEditor({flow: {id: 3, name: 'A', enabled: true, type: 'flow', design: {
+            version: 3, steps: [{id: 't', type: 'cron', name: 'tick'}], links: [], start: null, layout: {}
+        }}});
+
+        expect(tileNames()).toEqual([]);
+        expect(messenger.notificationFlashMessage).toHaveBeenCalledWith('warning', 'aaxis.ontology.flow_editor.design_corrupted');
     });
 
     it('starts empty on a brand-new flow, the tab reading "unnamed"', () => {
@@ -119,7 +157,7 @@ describe('OntologyFlowEditorComponent — loading a flow', () => {
     });
 
     it('accepts a design without links and restores the sub-flow start marker', () => {
-        const editor = createEditor({flow: {id: 2, name: 'Sub', enabled: true, type: 'subflow', steps: [],
+        const editor = createEditor({flow: {id: 2, name: 'Sub', enabled: true, type: 'subflow',
             design: {version: 2, steps: [st('a', 'logger', 'first', 0, 0), st('b', 'logger', 'second', 200, 0)], start: 'a'}}});
 
         expect(messenger.notificationFlashMessage).not.toHaveBeenCalled();
@@ -135,7 +173,7 @@ describe('OntologyFlowEditorComponent — loading a flow', () => {
             st('c', 'choice', 'pick', 0, 200, null, {inSide: 'north', outSides: ['east', 'west']})
         ], [{from: 't', fromPort: 0, to: 'c'}])});
 
-        const saved = designOf(editor).steps;
+        const saved = placedOf(editor);
         expect(saved[0].outSides).toEqual(['south']);
         expect(saved[1]).toMatchObject({inSide: 'north', outSides: ['east', 'west']});
         const ports = tile('pick').querySelectorAll<HTMLElement>('[data-role="port"]');
@@ -154,7 +192,7 @@ describe('OntologyFlowEditorComponent — loading a flow', () => {
         const editor = createEditor({flow: flowRecord(4, 'A', [st('l', 'logger', 'log', 0, 0, null, anchors)])});
 
         expect(messenger.notificationFlashMessage).not.toHaveBeenCalled();
-        const saved = designOf(editor).steps[0];
+        const saved = placedOf(editor)[0];
         expect(saved.inSide).toBeUndefined();
         expect(saved.outSides).toBeUndefined();
     });
@@ -162,7 +200,7 @@ describe('OntologyFlowEditorComponent — loading a flow', () => {
     it('keeps a partially-valid out-side list (null entries fall back per port)', () => {
         const editor = createEditor({flow: flowRecord(4, 'A', [st('c', 'choice', 'pick', 0, 0, null, {outSides: [null, 'north']})])});
 
-        expect(designOf(editor).steps[0].outSides).toEqual([undefined, 'north']);
+        expect(placedOf(editor)[0].outSides).toEqual([undefined, 'north']);
         const falsePort = tile('pick').querySelectorAll<HTMLElement>('[data-role="port"]')[1];
         expect(falsePort.style.top).toBe('-9px');
     });

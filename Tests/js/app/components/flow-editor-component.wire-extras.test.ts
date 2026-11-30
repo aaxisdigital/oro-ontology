@@ -3,7 +3,7 @@ import {describe, expect, it, vi} from 'vitest';
 import FlowEditorComponent from '../../../../Resources/js-src/app/components/flow-editor-component';
 import {
     client, configOf, createEditor, designOf, dropFromToolbox, flowRecord, flush, linksOf, mockFetch, openSettings, pointer,
-    positionOf, selectedNames, st, tabTitles, tile, TOOLBOX_RECT, useFlowEditorEnv
+    positionOf, selectedNames, st, tabTitles, tile, TOOLBOX_RECT, useFlowEditorEnv, placedOf
 } from '../../helpers/flow-editor';
 
 vi.mock('aaxiscommon/js/app/widgets/dialog', async () => (await import('../../helpers/flow-editor')).dialogModule());
@@ -11,7 +11,7 @@ vi.mock('aaxiscommon/js/app/widgets/dialog', async () => (await import('../../he
 const KEY = (key: string): string => `aaxis.ontology.flow_editor.${key}`;
 const CRON = {enabled: true, mode: 'interval', value: 1, unit: 'day'};
 const FLOWS = {records: [
-    {id: 7, name: 'Main', type: 'flow', steps: []},
+    {id: 7, name: 'Main', type: 'flow', design: null},
     {id: 20, name: 'Enrich', type: 'subflow', steps: [], design: {version: 2, steps: [st('s', 'subflow', 'enrich', 0, 0, {enabled: true})], links: []}}
 ]};
 
@@ -154,7 +154,7 @@ describe('OntologyFlowEditorComponent — dropping a new element on a line', () 
         // The red branch and an unconnected step are not after the line.
         expect([positionOf('nightly'), positionOf('gate'), positionOf('no'), positionOf('loose')])
             .toEqual([[0, 0], [160, 0], [160, 160], [320, 320]]);
-        expect(designOf(editor).steps.find((s: any) => s.name === 'event-1')).not.toHaveProperty('outSides');
+        expect(placedOf(editor).find((s: any) => s.name === 'event-1')).not.toHaveProperty('outSides');
     });
 
     it('moves everything after a line pointing down, and the new element keeps the line straight', () => {
@@ -170,7 +170,7 @@ describe('OntologyFlowEditorComponent — dropping a new element on a line', () 
         expect(positionOf('choice-1')).toEqual([0, 160]);
         expect([positionOf('no'), positionOf('next')]).toEqual([[0, 320], [160, 320]]);
         // In from above, on down along its green port; the red one takes the first free side.
-        const added = designOf(editor).steps.find((s: any) => s.name === 'choice-1');
+        const added = placedOf(editor).find((s: any) => s.name === 'choice-1');
         expect([added.inSide, added.outSides]).toEqual(['north', ['south', 'east']]);
     });
 

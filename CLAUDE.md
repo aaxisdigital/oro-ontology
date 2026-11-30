@@ -36,7 +36,7 @@ top-level "Aaxis" menu group). Independent of the other feature bundles.
 > `logo_id` unique index).
 | `OntologyEntityAttribute` | `aaxis_ontology_entity_attribute` | name, datatype (`TYPES` const), required |
 | `OntologyConnector` | `aaxis_ontology_connector` | belongs to a system; `type` ∈ sftp, rest_api, file_system, bucket, database — **all five now have a Configure popup and a Test** (`openUnsupportedPopup()` survives only as the safety net for a type added to `TYPES` before its form); JSON config authored via the per-type "Configure" popup; secret config values are masked on every read path (see "Connector config & secrets" below) |
-| `OntologyFlow` | `aaxis_ontology_flow` | name, enabled, `type` (`native` = the two fixture-seeded built-ins, read-only in the UI — gates the grid's row-click-to-edit, the editor page and the update endpoint; user flows are `flow` when their steps contain a trigger, else `subflow` — recomputed from the steps on every save via `computeType()`, never taken from the payload), JSON `steps` (`[{type, name, x, y}]`, types validated against `STEP_TYPES`, names non-empty ≤64 chars and unique per flow — 422 `flow_manager.step_names_unique`), JSON `design` (the editor's versioned canvas state — stored opaquely by the server, strictly validated by the editor on load; unreadable/outdated → "corrupted" flash + empty canvas; NULL → canvas rebuilt from `steps`), `last_executed` (datetime NULL — stamped by `FlowDebugExecutor::touchLastExecuted()` at the START of every run with a saved flow: Run Now, each Debug step call, and the future real triggers; failed runs count, unsaved flows don't), `last_modified` (datetime NOT NULL — creation date via the entity CONSTRUCTOR, bumped by every editor save; v1_7 backfilled existing rows with the migration time), `trigger_type` (string(16) NULL — the trigger step's type cron|endpoint|entity_change, denormalized from the steps on every save via `computeTriggerType()` so the SCHEDULER selects candidates with a plain WHERE; v1_8 backfilled from the steps jsonb — that migration still names the OLD `queue` trigger, deliberately: it is applied history, fresh installs skip it (installer ≥ v1_9), and no row ever used it), `last_finished` (datetime NULL — stamped by `FlowDebugExecutor::touchLastFinished()` when a run ENDS, from a `finally` so failures stamp too; v1_9 backfilled it from `last_executed` so pre-existing rows don't look permanently running; installer at v1_9). **`last_executed` + `last_finished` are the running-state pair** — see "Flow concurrency" below |
+| `OntologyFlow` | `aaxis_ontology_flow` | name, enabled, `type` (`native` = the two fixture-seeded built-ins, read-only in the UI — gates the grid's row-click-to-edit, the editor page and the update endpoint; user flows are `flow` when their steps contain a trigger, else `subflow` — recomputed from the steps on every save via `computeType()`, never taken from the payload), JSON `design` (the flow's ONE document since v1_21 — see "Stored flow format" below: step definitions `{id, type, name, config}` + links + start + a `layout` keyed by step id; types validated against `STEP_TYPES`, names non-empty ≤64 chars and unique per flow — 422 `flow_manager.step_names_unique`; `getSteps()` is DERIVED from it — the `steps` column that held a second copy was dropped; strictly validated by the editor on load: unreadable/outdated → "corrupted" flash + empty canvas), `last_executed` (datetime NULL — stamped by `FlowDebugExecutor::touchLastExecuted()` at the START of every run with a saved flow: Run Now, each Debug step call, and the future real triggers; failed runs count, unsaved flows don't), `last_modified` (datetime NOT NULL — creation date via the entity CONSTRUCTOR, bumped by every editor save; v1_7 backfilled existing rows with the migration time), `trigger_type` (string(16) NULL — the trigger step's type cron|endpoint|entity_change, denormalized from the steps on every save via `computeTriggerType()` so the SCHEDULER selects candidates with a plain WHERE; v1_8 backfilled from the steps jsonb — that migration still names the OLD `queue` trigger, deliberately: it is applied history, fresh installs skip it (installer ≥ v1_9), and no row ever used it), `last_finished` (datetime NULL — stamped by `FlowDebugExecutor::touchLastFinished()` when a run ENDS, from a `finally` so failures stamp too; v1_9 backfilled it from `last_executed` so pre-existing rows don't look permanently running; installer at v1_9). **`last_executed` + `last_finished` are the running-state pair** — see "Flow concurrency" below |
 | `OntologyData` | `aaxis_ontology_data` | latest record; `(entity, unique_id)` unique; `payload` jsonb |
 | `OntologyDataHistory` | `aaxis_ontology_data_history` | per-version diffs; `(entity, unique_id, version)` unique. **Version continuity** (v1_10): `aaxis_ontology_data_upsert` numbers records PAST whatever history survives for the unique id — insert starts at `max(history)+1`, update archives at `GREATEST(live, max(history)+1)` — because a re-created record restarting at version 1 used to CRASH this unique index on its first change (the pre-9582e03 purge deleted data but kept history; inside the async consumer that read as a logged error + a "no changes" event + a silently unchanged record). Never assume live version = history+1 |
 | `OntologyFlowEvent` | `aaxis_ontology_flow_events` | (v1_12 — REPLACED `OntologyDataEvent`/`aaxis_ontology_data_events`, dropped WITH its data) one row per flow-execution EVENT: flow_id/flow_uuid/flow_name (plain copies, NO FK — records survive flow rename/delete), `event` ∈ flow-start/flow-finish/subflow-start/subflow-finish/inner-flow-start/inner-flow-finish/flow-exception/data-upsert/log-message/step (a new kind needs the CONSUMERS RESTARTED — stale ones reject it), `datetime` TIMESTAMP(6) (microseconds — parallel consumers make insertion ids useless for ordering; the emit-time stamp is the truth; the ENTITY maps it as a STRING because Oro's global UTCDateTimeType hydrates `datetime` columns with a STRICT 'Y-m-d H:i:s' parse that rejects fractional seconds — the controller date_create()s the raw value for display, and mapping changes here need the doctrine.metadata.cache pools cleared), jsonb `payload`. Written ASYNCHRONOUSLY (topic `aaxis_ontology_flow_event` → `Async/OntologyFlowEventProcessor`, plain DBAL insert) so logging never blocks a run |
@@ -870,8 +870,7 @@ one spot shared by every flow — `saveToolboxState()` on drag end / visibility 
 `restoreToolboxState()` at load) and deliberately ABSENT from `currentDesign()` (a stored spot
 that no longer fits the current window falls back to the default top-right placement instead of
 being clipped; the init visibility sync passes `persist=false` so it never overwrites the stored
-spot). Old designs may still carry a `toolbox` key — restore ignores it, next save drops it, the
-DESIGN_VERSION stays 2 (both shapes read fine). The toolbox is also HEIGHT-CAPPED to the working
+spot). Old (v2) designs may still carry a `toolbox` key — the upgrade drops it. The toolbox is also HEIGHT-CAPPED to the working
 area (`clampToolboxIntoView()` sets max-height = viewport - 48; the handle stays put and the
 sections scroll inside `__toolbox-body`, or the user collapses sections). Icons: entity_read/entity_write carry the
 classic fa-download/fa-upload (inherited from the removed generic reader/writer). Items are dragged onto the canvas as
@@ -958,8 +957,8 @@ dropping a relink-drag's arrow head back on its CURRENT target moves that tile's
 side nearest the release point, and releasing a port drag on its OWN tile moves that port's
 flow-out the same way — an occupied side leaves things unchanged.
 Defaults: in = west, out = east, choice's false port = south. Model: `PlacedStep.inSide` /
-`outSides[port]` (`AnchorSide`, `SIDE_VECTOR`), persisted in design.steps as optional
-`inSide`/`outSides` keys ONLY when changed (defaults stay implicit; DESIGN_VERSION unchanged —
+`outSides[port]` (`AnchorSide`, `SIDE_VECTOR`), persisted in the step's `design.layout` entry as
+optional `inSide`/`outSides` keys ONLY when changed (defaults stay implicit —
 `sanitizeAnchors()` validates them LENIENTLY on restore: bad values or colliding resolved sides
 just fall back to defaults, never "corrupted"). Geometry: `anchorPoint()` (side midpoints) feeds
 `outputPos`/`inputPos`; the port "×" handles are placed by INLINE styles (`positionPortsEl`,
@@ -970,8 +969,8 @@ Double-clicking a tile opens the **step settings** —
 a "flying" panel positioned next to the tile over a click-absorbing backdrop (a true modal: the
 user must Confirm/Cancel; Escape = Cancel via `keydown.aaxisFlowSettings`, active even under the
 loading overlay), titled `<type label> - <name>`. It edits the name plus the step's
-per-type `config` (an optional object persisted in both `design.steps[]` and the logical
-`steps[]`): **cron** (shown as **"Schedule"** — the TYPE stays `cron`; default step names derive
+per-type `config` (an optional object persisted in the step's definition, `design.steps[]`):
+**cron** (shown as **"Schedule"** — the TYPE stays `cron`; default step names derive
 from the sanitized toolbox LABEL, so new ones are `schedule-n`) owns its first row `Name | Mode`
 (`scheduleSection`) with two modes — `{mode: interval, value: int ≥ 1, unit: minute|hour|day|
 week|month|year}` (a number + unit row) or `{mode: cron, expression}`; the cron expression input
@@ -1191,8 +1190,8 @@ payload, `FlowDesignParserTrait`, `normalizeDesignSteps` — keeps only {id, typ
 the elements are ordinary steps in `steps`/`design.steps`; the chain between them is DERIVED,
 never stored in `links`. A caller stores `inner: <container step id>` INSTEAD of `subflow`
 (`FlowStepConfigRules::targetOk` = exactly one of the two; `invokeKeyOf`/`invokeConfig` map the
-picker keys `inner:<id>`/`flow:<id>`). Ids, not names, so renames are free; the server cannot check
-an `inner` target on SAVE (logical steps carry no ids), so the editor paints a caller red itself
+picker keys `inner:<id>`/`flow:<id>`). Ids, not names, so renames are free; the server's save does
+not check what an `inner` target points at (step rules are per step), so the editor paints a caller red itself
 (`innerRefBroken()`, folded into `applyInvalidStepNames()`, re-run when a box is removed), and the
 EXECUTOR's run gate checks it (`innerFlowProblem()` in `assertRunnable`: target exists and is an
 inner_flow; children exist, are not triggers/inner_flows, and no element sits in two boxes).
@@ -1297,10 +1296,10 @@ second as the previously archived one is indistinguishable from "not run since".
 tab bar's **History** button (next to **View source** in the document tools; History is
 enabled only for SAVED flows, synced in syncDebugButtons) opens `openFlowHistory()` — versions
 from `aaxis_ontology_flow_history_list` (`GET /flows/api/{id}/history`, exposed, flow-view ACL,
-steps/design decoded server-side), a version select + the Data-View-style "Diff only" toggle, and
-a coloured JSON pane diffing the CURRENT CANVAS `{name, steps, design}` against the selected
-revision (changes since it highlighted, removed parts struck through). **View source** opens
-`openViewSource()`: the current canvas as the full document `{id, name, type, enabled, steps,
+design decoded — and UPGRADED to v3 — server-side), a version select + the Data-View-style "Diff
+only" toggle, and a coloured JSON pane diffing the CURRENT CANVAS `{name, design}` against the
+selected revision (changes since it highlighted, removed parts struck through). **View source**
+opens `openViewSource()`: the current canvas as the full document `{id, name, type, enabled,
 design}` (unsaved edits included), syntax-coloured, with Copy. Both dialogs use bodyClass
 `aaxis-flow-json-host` (flex body — the JSON pane follows the dialog resize handle) and render
 through **`widgets/json-diff.ts`**: the JSON colouring/diff machinery EXTRACTED from the Data
@@ -1417,17 +1416,17 @@ counts as the element's one incoming line, persists as `design.start` (validated
 non-trigger target, no incoming link, no trigger present), and dropping a trigger asks before
 removing it ("This sub-flow starts at …"). Step metadata (category/icon/label per type) is harvested
 from the toolbox items' `data-step-*` attributes, so the twig is the single source of truth for
-the palette. Save persists name + enabled + steps (`[{type, name, x, y}]`) + `design` (versioned
-canvas state: `{version, steps:[{id, type, name, x, y}], links:[{from, fromPort, to}],
-toolbox:{x, y, visible}}` — bump `DESIGN_VERSION` in the component when the shape changes) via
-`aaxis_ontology_flow_api_create` / `_update`; the server re-validates step types/names and
-recomputes the flow type. **Dirty tracking**: the editor snapshots {name, enabled, design} — Save
+the palette. Save sends ONLY `{design}` (the v3 document — "Stored flow format") via
+`aaxis_ontology_flow_api_create` / `_update`; the server checks its shape (`FlowDesign::problem`),
+re-validates step types/names on its definitions and derives name, enabled, type and trigger type
+from them. **Dirty tracking**: the editor snapshots {name, enabled, design} — Save
 is enabled only while the snapshot differs from the last-saved one, and the exit button swaps
 between Cancel (dirty) and Close (clean). Saving stays ON the page (a first save adopts the new id
 into the URL via `history.replaceState` so refresh reopens the same flow) and re-arms the clean
 state; every mutation path (add/move/rename/remove steps, link changes, toolbox move/visibility,
-name/switch inputs, drag ends) calls `syncDirty()`. On open the editor restores from `design` (strictly
-validated; corrupted/outdated → warning flash + empty canvas; NULL → rebuilt from `steps`).
+name/switch inputs, drag ends) calls `syncDirty()`. On open the editor restores from `design` (a v2
+one is upgraded; strictly validated; corrupted/outdated → warning flash + empty canvas; NULL → empty
+canvas).
 **Debug / Run Now**: ONE split control (`data-role="run-split"`) shown only while a REAL trigger
 exists (synced in `updateReachability`): the Run Now button (`data-role="debug"`) plus a caret
 (`run-menu-toggle`) opening a small menu (`run-menu`, styled like the canvas context menu, anchored
@@ -2080,16 +2079,19 @@ adds an `entities` manifest with each referenced entity's `uniqueAttribute` — 
 configs do NOT carry, and what requirement (d) checks. Import resolves the descriptors back to
 local ids and drops the refs.
 
-Document: `{format: 'aaxis-ontology-flow', version: 1, exportedAt, flow: {name, type, steps, design},
-entities: [{system, entity, uniqueAttribute}]}`. `flow.type` is informational — import always
-recomputes type/triggerType from the steps.
+Document: `{format: 'aaxis-ontology-flow', version: 2, exportedAt, flow: {name, type, design},
+entities: [{system, entity, uniqueAttribute}]}` (design = the v3 document; 2026-11-30 — version 1
+carried `steps` + a v2 design and is STILL IMPORTED: the two must agree, then
+`FlowDesign::upgrade($design, $steps)` brings it to v3, building the design from the steps when a
+file has none). `flow.type` is informational — import always recomputes type/triggerType from the
+design's steps.
 
 Import refuses (collecting EVERY problem into `FlowImportException::getErrors()`, rendered as a list
-in the dialog): wrong format/`version`; a `design.version` ≠ `OntologyFlow::DESIGN_VERSION` (**that
+in the dialog): wrong format/`version` (1 and 2 are read); a design that is not v3 after the v2 upgrade (≠ `OntologyFlow::DESIGN_VERSION`; **that
 PHP constant mirrors DESIGN_VERSION in flow-editor-component.ts — keep them in step**; a mismatched
 canvas would still be SCHEDULED and executed, since `ScheduledFlowRunner` reads `design.steps`, while
-the editor calls it corrupted and opens empty = an uneditable running flow); `steps` and
-`design.steps` describing different flows (they drive different consumers); a taken name; a leftover
+the editor calls it corrupted and opens empty = an uneditable running flow); a version-1 file whose
+`steps` and `design.steps` describe different flows; a taken name; a leftover
 RAW `config.connector` or `config.subflow` id (the exact cross-environment mis-binding this feature
 exists to prevent); a connector ref missing name/type/system (a partial descriptor used to match
 loosely) or a subflowRef without a name; an unmatched or ambiguous connector; a subflowRef whose
@@ -2205,6 +2207,36 @@ restarted. Now (PG 18, 31-key records): 50k inserts 1.4 s, 50k unchanged 0.6 s, 
   from an earlier generation, NULL payloads, every validation error, empty batch, two entities)
   left identical data + history rows and identical responses (old ones reduced to
   `{uuid, version}`), and the two helpers matched on all 625 pairs of a tricky-value grid.
+
+## Stored flow format (design v3, 2026-11-30)
+
+A flow is stored as ONE document, the `design` column (`Manager/FlowDesign.php` ⇄
+`Resources/js-src/app/widgets/flow-design.ts` — keep them in step):
+
+```
+{version: 3,
+ steps:  [{id, type, name, config}],               // what the flow IS — no coordinates
+ links:  [{from, fromPort, to}],                   // step ids
+ start:  <step id> | null,                         // triggerless subflow entry marker
+ layout: {<step id>: {x, y, inSide?, outSides?}}}  // how it is DRAWN (anchor sides only when changed)
+```
+
+Before, the definitions were stored TWICE — the `steps` column (`[{type, name, x, y, config}]`) and
+`design.steps` (v2: `{id, type, name, x, y, config, inSide?, outSides?}`) — with drawing data mixed
+into both. v1_21 (`MergeFlowStepsIntoDesign`, a PRE query `ConvertFlowDesignsQuery` so it can still
+read `steps`) upgraded every flow AND history row and dropped `steps` from both tables.
+- Server: `OntologyFlow::getSteps()` is DERIVED (`FlowDesign::steps()`) — validator, computeType/
+  Enabled/TriggerType, deriveFlowName, problemReport all read the definitions. The runners and the
+  executor read `design.steps` + `links` as always (ids/types/names/configs only), so v2 and v3 run
+  alike. `FlowDesign::upgrade()` (v2 → v3; null + legacy steps → v3 with ids `step-N`) runs on
+  save, on the history endpoint and on import; `FlowDesign::problem()` checks the shape a save
+  must have (unique ids, links/start pointing at steps, a numeric x/y for EVERY step, no layout of
+  unknown ids) — 400 `Invalid design…`. `FlowStepValidator::normalize()` no longer wants x/y.
+- Editor: `currentDesign()` writes v3; `restoreFromDesign()` upgrades v2 (`upgradeDesign`) and
+  merges the layout back (`placedSteps` — ONLY layout keys, a layout entry never overrides a
+  definition; a step without a position = corrupted). Save sends `{design}` only.
+- The clipboard document (`aaxis-ontology-flow-steps`) is a separate transfer format and still
+  carries relative positions inside its steps.
 
 ## Bucket entity-data backend (`use_bucket_for_entity_data`)
 

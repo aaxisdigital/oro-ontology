@@ -14,7 +14,7 @@ use Doctrine\Persistence\ManagerRegistry;
  * value) must differ from the `last_executed` stored on the LATEST history row — equal values
  * mean no run happened since that archive, i.e. the revision being replaced never executed and
  * needs no snapshot (it is simply overwritten). A flow that never ran at all archives nothing,
- * and a save that leaves steps+design untouched archives nothing either.
+ * and a save that leaves the design (the flow's one document) untouched archives nothing either.
  *
  * Versions are a per-flow sequence starting at 1; rows are removed with their flow (FK CASCADE).
  */
@@ -27,23 +27,13 @@ class FlowHistoryArchiver
     /**
      * Call BEFORE flushing an update, with the definition the save is about to replace.
      *
-     * @param array<int, mixed>|null   $oldSteps  the stored steps being replaced
      * @param array<string, mixed>|null $oldDesign the stored design being replaced
-     * @param array<int, mixed>|null   $newSteps  the steps about to be stored
      * @param array<string, mixed>|null $newDesign the design about to be stored
      */
-    public function archiveIfExecuted(
-        int $flowId,
-        string $name,
-        ?array $oldSteps,
-        ?array $oldDesign,
-        ?array $newSteps,
-        ?array $newDesign,
-    ): void {
+    public function archiveIfExecuted(int $flowId, string $name, ?array $oldDesign, ?array $newDesign): void
+    {
         // An unchanged definition has nothing to protect.
-        if (json_encode($oldSteps) === json_encode($newSteps)
-            && json_encode($oldDesign) === json_encode($newDesign)
-        ) {
+        if (json_encode($oldDesign) === json_encode($newDesign)) {
             return;
         }
 
@@ -69,13 +59,12 @@ class FlowHistoryArchiver
 
         $connection->executeStatement(
             'INSERT INTO aaxis_ontology_flow_history
-                (flow_id, version, name, steps, design, last_executed, archived_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?)',
+                (flow_id, version, name, design, last_executed, archived_at)
+             VALUES (?, ?, ?, ?, ?, ?)',
             [
                 $flowId,
                 ($latest !== false ? (int) $latest['version'] : 0) + 1,
                 $name,
-                $oldSteps === null ? null : json_encode($oldSteps),
                 $oldDesign === null ? null : json_encode($oldDesign),
                 $lastExecuted,
                 (new \DateTimeImmutable('now', new \DateTimeZone('UTC')))->format('Y-m-d H:i:s'),

@@ -290,8 +290,21 @@ export function st(id: string, type: string, name: string, x: number, y: number,
     return {id, type, name, x, y, config, ...extra};
 }
 
+/**
+ * The stored document (v3) for flat `st()` steps: definitions, then each step's position and
+ * anchor sides under `layout` — the shape the server sends.
+ */
 export function design(steps: any[], links: any[] = [], start: string | null = null): any {
-    return {version: 2, steps, links, start};
+    const layout: Record<string, any> = {};
+    const definitions = steps.map((step: any) => {
+        if (typeof step !== 'object' || step === null || Array.isArray(step)) {
+            return step; // malformed on purpose: the editor must refuse it
+        }
+        const {x, y, inSide, outSides, ...definition} = step;
+        layout[definition.id] = {x, y, ...(inSide !== undefined ? {inSide} : {}), ...(outSides !== undefined ? {outSides} : {})};
+        return definition;
+    });
+    return {version: 3, steps: definitions, links, start, layout};
 }
 
 export function flowRecord(id: number | null, name: string, steps: any[], links: any[] = [], extra: Record<string, any> = {}): any {
@@ -300,7 +313,6 @@ export function flowRecord(id: number | null, name: string, steps: any[], links:
         name,
         enabled: true,
         type: 'flow',
-        steps: steps.map(s => ({type: s.type, name: s.name, x: s.x, y: s.y})),
         design: design(steps, links),
         invalidSteps: [],
         ...extra
@@ -370,6 +382,12 @@ export function tileNames(): string[] {
 /** The live canvas state as it would be saved (the editor's own serialization). */
 export function designOf(editor: any): any {
     return editor.currentDesign();
+}
+
+/** The design's steps with their layout entry merged in (position and changed anchor sides). */
+export function placedOf(editor: any): any[] {
+    const design = designOf(editor);
+    return design.steps.map((s: any) => ({...s, ...design.layout[s.id]}));
 }
 
 export function configOf(editor: any, name: string): any {

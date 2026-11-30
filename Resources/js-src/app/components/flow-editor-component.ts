@@ -8,6 +8,7 @@ import BaseComponent from 'oroui/js/app/components/base/component';
 import Dialog from 'aaxiscommon/js/app/widgets/dialog';
 import createDwlField from '../widgets/dwl-field';
 import createDwlInput, {type DwlInput} from '../widgets/dwl-input';
+import {placedSteps, upgradeDesign} from '../widgets/flow-design';
 import {apiFetch, formatDateTime} from './component-support';
 import {highlightJson, pruneToDiff, renderVersionDiffHtml} from '../widgets/json-diff';
 import {buildClipboardDoc, ClipboardDoc, parseClipboardDoc, pastedName} from '../widgets/flow-clipboard';
@@ -454,7 +455,7 @@ interface FlowRecord {
     name: string | null;
     enabled: boolean;
     type: string;
-    steps: FlowStep[] | null;
+    /** The flow's one stored document (step definitions, links, start, layout — widgets/flow-design). */
     design: any;
     invalidSteps?: string[];
     /** Per step name: config keys only the server can judge (DWL syntax, cron) → why. */
@@ -497,8 +498,12 @@ interface UndoHistory {
 /** How many states Ctrl/⌘+Z can walk back, per tab. */
 const UNDO_LIMIT = 100;
 
-/** Bump when the persisted design shape changes — older designs then load as "corrupted". */
-const DESIGN_VERSION = 2;
+/**
+ * The stored flow document's version (widgets/flow-design, Manager/FlowDesign.php). Version 2 is
+ * still READ (upgraded on load); any other version loads as "corrupted". Bump it — with an upgrade
+ * path in both places — when the shape changes.
+ */
+const DESIGN_VERSION = 3;
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
@@ -1939,7 +1944,7 @@ class OntologyFlowEditorComponent extends BaseComponent {
             if (Array.isArray(stored[id]) && stored[id].length) {
                 map[id] = stored[id];
             }
-            follow((records.get(id)?.design?.steps || records.get(id)?.steps || []) as any[]);
+            follow((records.get(id)?.design?.steps || []) as any[]);
         }
         if (computed) {
             Object.entries(stored).forEach(([id, ids]) => {
@@ -3086,43 +3091,42 @@ class OntologyFlowEditorComponent extends BaseComponent {
         this.switchTab(focus);
     }
 
-    /** The full canvas state persisted alongside the logical steps. */
+    /**
+     * The flow as it is stored — ONE document: each step DEFINED once (id, type, name, config),
+     * the links and start marker between ids, and the canvas `layout` keyed by step id (position
+     * and changed anchor sides). Nothing about drawing lives in a definition.
+     */
     private currentDesign(): any {
         // NOTE: the toolbox is deliberately NOT part of the design — its position/visibility are
         // the USER's workspace preference, shared across every flow via localStorage
-        // ({@see saveToolboxState}); old designs may still carry a `toolbox` key, which is ignored.
-        return {
-            version: DESIGN_VERSION,
-            steps: this.steps.map(s => ({
-                id: s.id, type: s.type, name: s.name, x: s.x, y: s.y, config: s.config || null,
+        // ({@see saveToolboxState}).
+        const layout: Record<string, any> = {};
+        this.steps.forEach(s => {
+            layout[s.id] = {
+                x: s.x, y: s.y,
                 // Anchor sides travel only when the user changed them (defaults stay implicit).
                 ...(s.inSide ? {inSide: s.inSide} : {}),
                 ...(s.outSides?.some(Boolean) ? {outSides: s.outSides} : {})
-            })),
+            };
+        });
+        return {
+            version: DESIGN_VERSION,
+            steps: this.steps.map(s => ({id: s.id, type: s.type, name: s.name, config: s.config || null})),
             links: this.links.map(l => ({from: l.from, fromPort: l.fromPort, to: l.to})),
-            start: this.startId
+            start: this.startId,
+            layout
         };
     }
 
     /**
-     * Rebuilds the canvas from the saved state: the stored design when present (an unreadable or
-     * outdated one is reported as corrupted and the editor starts empty), otherwise the logical
-     * steps (flows saved before the design column existed).
+     * Rebuilds the canvas from the stored design (an unreadable or outdated one is reported as
+     * corrupted and the editor starts empty); no design = an empty canvas.
      */
     private restore(): void {
         const design = this.flow ? this.flow.design : null;
-        if (design !== null && design !== undefined) {
-            if (!this.restoreFromDesign(design)) {
-                messenger.notificationFlashMessage('warning', __('aaxis.ontology.flow_editor.design_corrupted'));
-            }
-            return;
+        if (design !== null && design !== undefined && !this.restoreFromDesign(design)) {
+            messenger.notificationFlashMessage('warning', __('aaxis.ontology.flow_editor.design_corrupted'));
         }
-
-        (this.flow?.steps || []).forEach(step => {
-            if (this.stepMeta[step.type]) {
-                this.addStep(step.type, this.snap(step.x), this.snap(step.y), step.name);
-            }
-        });
     }
 
     /**
@@ -3154,17 +3158,24 @@ class OntologyFlowEditorComponent extends BaseComponent {
         return inSide || outSides ? {inSide, outSides} : undefined;
     }
 
-    /** Strictly validates the stored design BEFORE applying anything; false = corrupted. */
-    private restoreFromDesign(design: any): boolean {
-        if (typeof design !== 'object' || Array.isArray(design) || design.version !== DESIGN_VERSION
-            || !Array.isArray(design.steps)
-        ) {
+    /**
+     * Strictly validates the stored design BEFORE applying anything; false = corrupted. A version-2
+     * design (positions inside the steps) is upgraded first; every step needs a layout entry.
+     */
+    private restoreFromDesign(stored: any): boolean {
+        const design = upgradeDesign(stored);
+        if (typeof design !== 'object' || design === null || Array.isArray(design) || design.version !== DESIGN_VERSION) {
+            return false;
+        }
+        // The definitions with their layout merged back in: the flat shape tiles are built from.
+        const steps = placedSteps(design);
+        if (steps === null) {
             return false;
         }
         const ids = new Set<string>();
         const names = new Set<string>();
         const byId: Record<string, any> = {};
-        for (const step of design.steps) {
+        for (const step of steps) {
             if (typeof step !== 'object' || step === null || !this.stepMeta[step.type]
                 || typeof step.id !== 'string' || step.id === '' || ids.has(step.id)
                 || typeof step.name !== 'string' || step.name.trim() === ''
@@ -3203,12 +3214,12 @@ class OntologyFlowEditorComponent extends BaseComponent {
         const start = design.start ?? null;
         if (start !== null && (typeof start !== 'string' || !byId[start]
             || usedInputs.has(start)
-            || design.steps.some((s: any) => this.stepMeta[s.type].category === 'trigger'))
+            || steps.some((s: any) => this.stepMeta[s.type].category === 'trigger'))
         ) {
             return false;
         }
 
-        design.steps.forEach((step: any) => this.addStep(
+        steps.forEach((step: any) => this.addStep(
             step.type, this.snap(step.x), this.snap(step.y), step.name, step.id, step.config || null,
             this.sanitizeAnchors(step)
         ));
@@ -7296,7 +7307,6 @@ class OntologyFlowEditorComponent extends BaseComponent {
             name: trigger?.name || (this.flow ? this.flow.name : null),
             type: this.flow ? this.flow.type : null,
             enabled: this.flowEnabled(),
-            steps: this.steps.map(s => ({type: s.type, name: s.name, x: s.x, y: s.y, config: s.config || null})),
             design: this.currentDesign()
         };
     }
@@ -7369,8 +7379,8 @@ class OntologyFlowEditorComponent extends BaseComponent {
                     return;
                 }
                 const source = this.flowSourceDoc();
-                const currentDoc = {name: source.name, steps: source.steps, design: source.design};
-                const docOf = (v: any): any => ({name: v.name, steps: v.steps, design: v.design});
+                const currentDoc = {name: source.name, design: source.design};
+                const docOf = (v: any): any => ({name: v.name, design: v.design});
 
                 const $select = $('<select/>', {'class': 'aaxis-flow-json-bar__select'});
                 versions.forEach((v: any, i: number) => {
@@ -8104,10 +8114,7 @@ class OntologyFlowEditorComponent extends BaseComponent {
             const url = tab.flow === null
                 ? routing.generate('aaxis_ontology_flow_api_create')
                 : routing.generate('aaxis_ontology_flow_api_update', {id: (tab.flow as any).id});
-            return apiFetch(url, tab.flow === null ? 'POST' : 'PUT', {
-                steps: (design.steps || []).map((st: any) => ({type: st.type, name: st.name, x: st.x, y: st.y, config: st.config || null})),
-                design
-            }).then(res => {
+            return apiFetch(url, tab.flow === null ? 'POST' : 'PUT', {design}).then(res => {
                 if (!res.ok || !res.data?.success) {
                     throw new Error(res.data?.message || __('aaxis.ontology.flow_editor.save_error'));
                 }
@@ -8165,10 +8172,8 @@ class OntologyFlowEditorComponent extends BaseComponent {
         $save.prop('disabled', true);
         const $spinner = $('<span/>', {'class': 'fa fa-spinner fa-spin aaxis-flow-editor__save-spinner', 'aria-hidden': 'true'});
         $save.prepend($spinner);
-        apiFetch(url, this.flow === null ? 'POST' : 'PUT', {
-            steps: this.steps.map(s => ({type: s.type, name: s.name, x: s.x, y: s.y, config: s.config || null})),
-            design: this.currentDesign()
-        }).then(res => {
+        // The design is the flow's one document; name, enabled and type are derived from it.
+        apiFetch(url, this.flow === null ? 'POST' : 'PUT', {design: this.currentDesign()}).then(res => {
             if (!res.ok || !res.data?.success) {
                 throw new Error(res.data?.message || __('aaxis.ontology.flow_editor.save_error'));
             }

@@ -4,7 +4,7 @@ import FlowEditorComponent from '../../../../Resources/js-src/app/components/flo
 import {
     client, clickMenu, clickSubmenu, configOf, contextMenu, createEditor, design, designOf, dragTile, dropFromToolbox,
     FlowDialog, flowRecord, flush, linksOf, marquee, menuLabels, mockFetch, pointer, positionOf, root, selectedNames,
-    simpleFlow, st, submenu, tabTitles, tile, tileNames, TOOLBOX_RECT, useFlowEditorEnv
+    simpleFlow, st, submenu, tabTitles, tile, tileNames, TOOLBOX_RECT, useFlowEditorEnv, placedOf
 } from '../../helpers/flow-editor';
 
 vi.mock('aaxiscommon/js/app/widgets/dialog', async () => (await import('../../helpers/flow-editor')).dialogModule());
@@ -131,7 +131,7 @@ describe('OntologyFlowEditorComponent — dropping steps from the toolbox', () =
         answerConfirm(true);
         expect(tileNames()).toEqual(['log', 'endpoint-1']);
         expect(positionOf('endpoint-1')).toEqual([100, 200]);
-        expect(designOf(editor).steps[1].outSides).toEqual(['south']);
+        expect(placedOf(editor)[1].outSides).toEqual(['south']);
         expect(linksOf(editor)).toEqual(['endpoint-1:0->log']);
     });
 
@@ -142,11 +142,11 @@ describe('OntologyFlowEditorComponent — dropping steps from the toolbox', () =
         answerConfirm(true);
 
         expect(tileNames()).toEqual(['subflow-1']);
-        expect(designOf(editor).steps[0].outSides).toBeUndefined();
+        expect(placedOf(editor)[0].outSides).toBeUndefined();
     });
 
     it('asks before a trigger displaces the sub-flow start marker', () => {
-        const editor = createEditor({flow: {id: 2, name: 'S', enabled: true, type: 'subflow', steps: [],
+        const editor = createEditor({flow: {id: 2, name: 'S', enabled: true, type: 'subflow',
             design: design([st('a', 'logger', 'first', 0, 0)], [], 'a')}});
 
         dropFromToolbox('cron', 540, 340);
@@ -166,7 +166,7 @@ describe('OntologyFlowEditorComponent — dropping steps from the toolbox', () =
 
         expect(positionOf('logger-1')).toEqual([260, 100]);
         expect(linksOf(editor)).toEqual(['tick:0->logger-1']);
-        expect(designOf(editor).steps[1].inSide).toBeUndefined();
+        expect(placedOf(editor)[1].inSide).toBeUndefined();
         expect(tile('logger-1').classList.contains('is-unreachable')).toBe(false);
     });
 
@@ -179,7 +179,7 @@ describe('OntologyFlowEditorComponent — dropping steps from the toolbox', () =
         dropFromToolbox('logger', 140, 140);
 
         expect(positionOf('logger-1')).toEqual([100, 420]);
-        expect(designOf(editor).steps[2].inSide).toBe('north');
+        expect(placedOf(editor)[2].inSide).toBe('north');
         expect(linksOf(editor)).toEqual(['tick:0->logger-1']);
     });
 
@@ -191,7 +191,7 @@ describe('OntologyFlowEditorComponent — dropping steps from the toolbox', () =
         dropFromToolbox('choice', 240, 440);
 
         expect(positionOf('choice-1')).toEqual([200, 240]);
-        expect(designOf(editor).steps[1].inSide).toBeUndefined();
+        expect(placedOf(editor)[1].inSide).toBeUndefined();
         expect(tile('choice-1').classList.contains('is-config-invalid')).toBe(true);
     });
 
@@ -334,7 +334,7 @@ describe('OntologyFlowEditorComponent — moving and selecting tiles', () => {
     });
 
     it('organizes a sub-flow from its start marker', () => {
-        createEditor({flow: {id: 2, name: 'S', enabled: true, type: 'subflow', steps: [],
+        createEditor({flow: {id: 2, name: 'S', enabled: true, type: 'subflow',
             design: design([st('a', 'logger', 'later', 0, 0), st('b', 'logger', 'entry', 300, 0)], [{from: 'b', fromPort: 0, to: 'a'}], 'b')}});
 
         $('[data-role="organize"]').trigger('click');
@@ -374,10 +374,10 @@ describe('OntologyFlowEditorComponent — context menus', () => {
         expect(submenu(MENU('menu_flow_false')).find(c => c.active)!.label).toBe(MENU('side_south'));
 
         clickSubmenu(MENU('menu_flow_in'), MENU('side_north'));
-        expect(designOf(editor).steps[0].inSide).toBe('north');
+        expect(placedOf(editor)[0].inSide).toBe('north');
         contextMenu(tile('pick'));
         clickSubmenu(MENU('menu_flow_true'), MENU('side_west'));
-        expect(designOf(editor).steps[0].outSides).toEqual(['west']);
+        expect(placedOf(editor)[0].outSides).toEqual(['west']);
         expect(tile('pick').querySelector<HTMLElement>('[data-port="0"]')!.style.left).toBe('-9px');
         expect(root(editor).find('[data-role="save"]').prop('disabled')).toBe(false);
     });
@@ -389,7 +389,7 @@ describe('OntologyFlowEditorComponent — context menus', () => {
         expect(menuLabels()).toEqual([MENU('menu_remove'), MENU('menu_copy'), MENU('menu_flow_out')]);
         expect(submenu(MENU('menu_flow_out')).every(c => !c.disabled)).toBe(true);
         clickSubmenu(MENU('menu_flow_out'), MENU('side_north'));
-        expect(designOf(editor).steps[0].outSides).toEqual(['north']);
+        expect(placedOf(editor)[0].outSides).toEqual(['north']);
     });
 
     it('closes the menu on any press outside it', () => {
@@ -430,7 +430,7 @@ describe('OntologyFlowEditorComponent — context menus', () => {
     });
 
     it('drops the start marker together with its step', () => {
-        const editor = createEditor({flow: {id: 2, name: 'S', enabled: true, type: 'subflow', steps: [],
+        const editor = createEditor({flow: {id: 2, name: 'S', enabled: true, type: 'subflow',
             design: design([st('a', 'logger', 'a', 0, 0)], [], 'a')}});
 
         contextMenu(tile('a'));
@@ -478,7 +478,7 @@ describe('OntologyFlowEditorComponent — context menus', () => {
     });
 
     it('hides Connect when a later element carries the start marker', () => {
-        createEditor({flow: {id: 2, name: 'S', enabled: true, type: 'subflow', steps: [],
+        createEditor({flow: {id: 2, name: 'S', enabled: true, type: 'subflow',
             design: design([st('a', 'logger', 'a', 0, 0), st('b', 'logger', 'b', 300, 0)], [], 'b')}});
         marquee(-10, -10, 400, 90);
 

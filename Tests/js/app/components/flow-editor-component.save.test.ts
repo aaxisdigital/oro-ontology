@@ -43,11 +43,14 @@ describe('OntologyFlowEditorComponent — saving', () => {
         expect($save.prop('disabled')).toBe(true);
         expect($save.find('.fa-spinner')).toHaveLength(1);
         const [body] = sentTo(spy, 'aaxis_ontology_flow_api_create');
-        expect(body.steps).toEqual([
-            {type: 'cron', name: 'schedule-1', x: 100, y: 100, config: {enabled: true}},
-            {type: 'logger', name: 'logger-1', x: 500, y: 100, config: null}
+        // The flow travels as its one document: definitions, then the layout keyed by id.
+        expect(body).toEqual({design: designOf(editor)});
+        const ids = body.design.steps.map((s: any) => s.id);
+        expect(body.design.steps).toEqual([
+            {id: ids[0], type: 'cron', name: 'schedule-1', config: {enabled: true}},
+            {id: ids[1], type: 'logger', name: 'logger-1', config: null}
         ]);
-        expect(body.design).toEqual(designOf(editor));
+        expect(body.design.layout).toEqual({[ids[0]]: {x: 100, y: 100}, [ids[1]]: {x: 500, y: 100}});
         expect(spy.mock.calls.at(-1)[1]).toMatchObject({method: 'POST', credentials: 'same-origin'});
 
         reply.resolve(saved({id: 12, name: 'schedule-1', type: 'flow', enabled: true, invalidSteps: ['logger-1']}));
@@ -112,7 +115,7 @@ describe('OntologyFlowEditorComponent — saving', () => {
         expect($saveAll.prop('disabled')).toBe(true);
         $saveAll.trigger('click'); // ignored while saving
         expect(sentTo(spy, 'aaxis_ontology_flow_api_update')).toHaveLength(1);
-        expect(sentTo(spy, 'aaxis_ontology_flow_api_update')[0].steps.map((s: any) => s.name)).toEqual(['nightly', 'shape', 'logger-1']);
+        expect(sentTo(spy, 'aaxis_ontology_flow_api_update')[0].design.steps.map((s: any) => s.name)).toEqual(['nightly', 'shape', 'logger-1']);
         update.resolve(saved({...simpleFlow(), invalidSteps: ['shape']}));
         await flush();
 
@@ -240,7 +243,8 @@ describe('OntologyFlowEditorComponent — View source and Flow history', () => {
         expect(dialog.options).toMatchObject({title: `${KEY('source_title')} — nightly`, bodyClass: 'aaxis-flow-json-host'});
         const doc = JSON.parse(dialog.$content.find('pre').text());
         expect(doc).toMatchObject({id: 7, name: 'nightly', type: 'flow', enabled: true});
-        expect(doc.steps.map((s: any) => s.name)).toEqual(['nightly', 'shape', 'logger-1']);
+        expect(doc).not.toHaveProperty('steps');
+        expect(doc.design.steps.map((s: any) => s.name)).toEqual(['nightly', 'shape', 'logger-1']);
         expect(doc.design).toEqual(designOf(editor));
         expect(dialog.$content.find('pre .aaxis-json-key').length).toBeGreaterThan(0);
     });
@@ -315,13 +319,10 @@ describe('OntologyFlowEditorComponent — View source and Flow history', () => {
     });
 
     it('notes an unchanged revision in diff-only mode, and an empty history', async () => {
-        const source = simpleFlow();
-        const same = {version: 1, archivedAt: null, name: 'nightly', steps: [
-            {type: 'cron', name: 'nightly', x: 0, y: 0, config: source.design.steps[0].config},
-            {type: 'dwl_transform', name: 'shape', x: 200, y: 0, config: source.design.steps[1].config}
-        ], design: source.design};
+        const editor = createEditor({flow: simpleFlow()});
+        // The server sends revisions in the current shape: this one is the canvas as it is.
+        const same = {version: 1, archivedAt: null, name: 'nightly', design: designOf(editor)};
         mockFetch({aaxis_ontology_flow_history_list: {body: {versions: [same]}}});
-        const editor = createEditor({flow: source});
         root(editor).find('[data-role="flow-history"]').trigger('click');
         await flush();
 

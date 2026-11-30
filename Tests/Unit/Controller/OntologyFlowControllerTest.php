@@ -86,12 +86,30 @@ class OntologyFlowControllerTest extends TestCase
 
     private static function flow(?int $id, string $name, string $type = OntologyFlow::TYPE_FLOW, ?array $steps = null): OntologyFlow
     {
-        $flow = (new OntologyFlow())->setName($name)->setType($type)->setSteps($steps);
+        $flow = (new OntologyFlow())->setName($name)->setType($type)->setDesign($steps === null ? null : self::design($steps));
         if ($id !== null) {
             (new \ReflectionProperty(OntologyFlow::class, 'id'))->setValue($flow, $id);
         }
 
         return $flow;
+    }
+
+    /**
+     * A v3 design holding these step definitions (ids default to s1, s2…), each placed at the origin.
+     *
+     * @param array<int, array<int|string, mixed>> $steps
+     *
+     * @return array<string, mixed>
+     */
+    private static function design(array $steps): array
+    {
+        $layout = [];
+        foreach ($steps as $i => $step) {
+            $steps[$i] = ['id' => $step['id'] ?? 's' . ($i + 1)] + $step;
+            $layout[$steps[$i]['id']] = ['x' => 0, 'y' => 0];
+        }
+
+        return ['version' => 3, 'steps' => array_values($steps), 'links' => [], 'start' => null, 'layout' => $layout];
     }
 
     private static function post(mixed $payload, string $method = 'POST'): Request
@@ -254,21 +272,20 @@ class OntologyFlowControllerTest extends TestCase
     public function testTheSerializedFlowCarriesItsRunningStateAndInvalidSteps(): void
     {
         $validator = $this->createMock(FlowStepValidator::class);
-        $validator->method('problemReport')->with([['type' => 'cron']])->willReturn([
+        $validator->method('problemReport')->with([['id' => 's1', 'type' => 'cron']])->willReturn([
             'errors' => ['Broken' => 'Step "Broken" is not configured.', 'Bad code' => 'bad DWL'],
             'fields' => ['Bad code' => ['code' => 'bad DWL']],
         ]);
         $this->kit->set(FlowStepValidator::class, $validator);
         $flow = self::flow(1, 'A', OntologyFlow::TYPE_FLOW, [['type' => 'cron']])
             ->setLastExecuted(new \DateTimeImmutable('2026-03-04 05:06:07', new \DateTimeZone('UTC')))
-            ->setLastModified(new \DateTimeImmutable('2026-03-03 00:00:00', new \DateTimeZone('UTC')))
-            ->setDesign(['version' => 2]);
+            ->setLastModified(new \DateTimeImmutable('2026-03-03 00:00:00', new \DateTimeZone('UTC')));
         $this->kit->orm->repository(OntologyFlow::class)->method('findBy')->willReturn([$flow]);
 
         $record = self::decode($this->controller->listAction())['records'][0];
 
         self::assertEquals(
-            ['lastExecuted' => '2026-03-04T05:06:07+00:00', 'lastFinished' => null, 'running' => true, 'lastModified' => '2026-03-03T00:00:00+00:00', 'invalidSteps' => ['Broken', 'Bad code'], 'design' => ['version' => 2], 'invalidFields' => ['Bad code' => ['code' => 'bad DWL']]],
+            ['lastExecuted' => '2026-03-04T05:06:07+00:00', 'lastFinished' => null, 'running' => true, 'lastModified' => '2026-03-03T00:00:00+00:00', 'invalidSteps' => ['Broken', 'Bad code'], 'design' => self::design([['type' => 'cron']]), 'invalidFields' => ['Bad code' => ['code' => 'bad DWL']]],
             array_intersect_key($record, array_flip(['lastExecuted', 'lastFinished', 'running', 'lastModified', 'invalidSteps', 'design', 'invalidFields']))
         );
     }
@@ -336,12 +353,14 @@ class OntologyFlowControllerTest extends TestCase
         $this->kit->orm->repository(OntologyFlow::class)->method('findOneBy')->with(['name' => 'Nightly sync'])->willReturn(null);
         $this->archiver->expects(self::never())->method('archiveIfExecuted');
 
-        $response = $this->controller->apiCreateAction(self::post(['steps' => $steps, 'design' => ['version' => 2], 'name' => 'ignored', 'type' => 'native', 'enabled' => false]));
+        $response = $this->controller->apiCreateAction(self::post(['design' => self::design($steps), 'steps' => 'ignored', 'name' => 'ignored', 'type' => 'native', 'enabled' => false]));
 
         $flow = self::decode($response)['flow'];
         self::assertSame(200, $response->getStatusCode());
         self::assertSame(['Nightly sync', 'flow', true], [$flow['name'], $flow['type'], $flow['enabled']]);
-        self::assertSame(['version' => 2], $flow['design']);
+        self::assertSame(self::design($steps), $flow['design']);
+        // The design is the flow's one copy of its steps.
+        self::assertArrayNotHasKey('steps', $flow);
         self::assertCount(1, $this->kit->orm->persisted);
         self::assertSame(1, $this->kit->orm->flushes);
         $saved = $this->kit->orm->persisted[0];
@@ -356,53 +375,67 @@ class OntologyFlowControllerTest extends TestCase
         $existing = self::flow(4, 'Stored name');
         $this->kit->orm->repository(OntologyFlow::class)->method('findOneBy')->willReturn($existing);
 
-        $response = $this->controller->apiUpdateAction($existing, self::post(['steps' => [['id' => 's1', 'type' => 'logger', 'name' => 'Log']]], 'PUT'));
+        $response = $this->controller->apiUpdateAction($existing, self::post(['design' => self::design([['id' => 's1', 'type' => 'logger', 'name' => 'Log']])], 'PUT'));
 
         $flow = self::decode($response)['flow'];
         self::assertSame(['Stored name', 'subflow', false], [$flow['name'], $flow['type'], $flow['enabled']]);
         self::assertNull($existing->getTriggerType());
     }
 
-    public function testAnEmptyStepListClearsTheStepsAndABrandNewFlowGetsAPlaceholderName(): void
+    public function testAnEmptyDesignIsStoredAndABrandNewFlowGetsAPlaceholderName(): void
     {
         $this->acceptSteps([]);
         $this->kit->orm->repository(OntologyFlow::class)->method('findOneBy')->willReturn(null);
 
-        $flow = self::decode($this->controller->apiCreateAction(self::post(['steps' => []])))['flow'];
+        $flow = self::decode($this->controller->apiCreateAction(self::post(['design' => self::design([])])))['flow'];
 
-        self::assertNull($flow['steps']);
+        self::assertSame([], $flow['design']['steps']);
         self::assertMatchesRegularExpression('/^new_flow_[0-9a-f]{6}$/', $flow['name']);
     }
 
-    public function testASavePayloadWithoutStepsOrDesignLeavesThemAlone(): void
+    public function testAVersionTwoDesignIsStoredInTheCurrentShape(): void
+    {
+        $this->acceptSteps(null);
+        $this->kit->orm->repository(OntologyFlow::class)->method('findOneBy')->willReturn(null);
+
+        $flow = self::decode($this->controller->apiCreateAction(self::post(['design' => [
+            'version' => 2,
+            'steps' => [['id' => 'a', 'type' => 'cron', 'name' => 'Nightly', 'x' => 10, 'y' => 20, 'config' => ['enabled' => true], 'inSide' => 'north']],
+            'links' => [],
+            'toolbox' => ['x' => 1],
+        ]])))['flow'];
+
+        self::assertSame([
+            'version' => 3,
+            'steps' => [['id' => 'a', 'type' => 'cron', 'name' => 'Nightly', 'config' => ['enabled' => true]]],
+            'links' => [],
+            'start' => null,
+            'layout' => ['a' => ['x' => 10, 'y' => 20, 'inSide' => 'north']],
+        ], $flow['design']);
+    }
+
+    public function testASavePayloadWithoutADesignLeavesItAlone(): void
     {
         $this->validator->expects(self::never())->method('normalize');
-        $existing = self::flow(4, 'Keep', OntologyFlow::TYPE_FLOW, [['type' => 'cron', 'name' => 'Keep', 'config' => ['enabled' => true]]])->setDesign(['version' => 2]);
+        $existing = self::flow(4, 'Keep', OntologyFlow::TYPE_FLOW, [['type' => 'cron', 'name' => 'Keep', 'config' => ['enabled' => true]]]);
         $this->kit->orm->repository(OntologyFlow::class)->method('findOneBy')->willReturn($existing);
 
         $flow = self::decode($this->controller->apiUpdateAction($existing, self::post(['name' => 'x'], 'PUT')))['flow'];
 
-        self::assertSame(['Keep', ['version' => 2]], [$flow['name'], $flow['design']]);
-        self::assertSame('cron', $flow['steps'][0]['type']);
+        self::assertSame('Keep', $flow['name']);
+        self::assertSame('cron', $flow['design']['steps'][0]['type']);
     }
 
     public function testAnExecutedRevisionIsArchivedBeforeItIsReplaced(): void
     {
         $this->acceptSteps(null);
         $oldSteps = [['type' => 'cron', 'name' => 'Old', 'config' => ['enabled' => true]]];
-        $existing = self::flow(4, 'Old', OntologyFlow::TYPE_FLOW, $oldSteps)->setDesign(['version' => 2, 'old' => true]);
+        $existing = self::flow(4, 'Old', OntologyFlow::TYPE_FLOW, $oldSteps);
         $this->kit->orm->repository(OntologyFlow::class)->method('findOneBy')->willReturn($existing);
         $newSteps = [['id' => 's1', 'type' => 'cron', 'name' => 'New', 'config' => ['enabled' => true]]];
-        $this->archiver->expects(self::once())->method('archiveIfExecuted')->with(
-            4,
-            'Old',
-            $oldSteps,
-            ['version' => 2, 'old' => true],
-            $newSteps,
-            ['version' => 2, 'new' => true]
-        );
+        $this->archiver->expects(self::once())->method('archiveIfExecuted')->with(4, 'Old', self::design($oldSteps), self::design($newSteps));
 
-        $this->controller->apiUpdateAction($existing, self::post(['steps' => $newSteps, 'design' => ['version' => 2, 'new' => true]], 'PUT'));
+        $this->controller->apiUpdateAction($existing, self::post(['design' => self::design($newSteps)], 'PUT'));
     }
 
     /**
@@ -432,9 +465,11 @@ class OntologyFlowControllerTest extends TestCase
         return [
             'not json' => ['{oops', 400, 'Invalid payload.'],
             'design is a scalar' => [['design' => 'canvas'], 400, 'Invalid design.'],
-            'steps the validator cannot normalize' => [['steps' => 'nope'], 400, 'Invalid steps.', null],
-            'a structural problem blocks the save' => [['steps' => [['a']]], 422, 'Step names must be unique.', [['a']], ['Step names must be unique.', 'second']],
-            'the derived name is taken' => [['steps' => [['type' => 'cron', 'name' => 'Nightly']]], 422, 'aaxis.ontology.flow_manager.name_unique', [['type' => 'cron', 'name' => 'Nightly']], []],
+            'design of an unknown shape' => [['design' => ['version' => 7, 'steps' => []]], 400, 'Invalid design.'],
+            'a step without a position' => [['design' => ['layout' => []] + self::design([['type' => 'cron', 'name' => 'N']])], 400, 'Invalid design: every step needs a position.'],
+            'steps the validator cannot normalize' => [['design' => self::design([['type' => 'nope']])], 400, 'Invalid steps.', null],
+            'a structural problem blocks the save' => [['design' => self::design([['a']])], 422, 'Step names must be unique.', [['a']], ['Step names must be unique.', 'second']],
+            'the derived name is taken' => [['design' => self::design([['type' => 'cron', 'name' => 'Nightly']])], 422, 'aaxis.ontology.flow_manager.name_unique', [['type' => 'cron', 'name' => 'Nightly']], []],
         ];
     }
 
@@ -452,7 +487,7 @@ class OntologyFlowControllerTest extends TestCase
     {
         $native = self::flow(1, 'Manual', OntologyFlow::TYPE_NATIVE);
 
-        $update = $this->controller->apiUpdateAction($native, self::post(['steps' => []], 'PUT'));
+        $update = $this->controller->apiUpdateAction($native, self::post(['design' => null], 'PUT'));
         $delete = $this->controller->deleteAction($native);
 
         self::assertSame(422, $update->getStatusCode());
@@ -478,17 +513,20 @@ class OntologyFlowControllerTest extends TestCase
         $this->kit->orm->connection->expects(self::once())->method('fetchAllAssociative')
             ->with(self::stringContains('FROM aaxis_ontology_flow_history'), [5])
             ->willReturn([
-                ['version' => '2', 'name' => 'B', 'steps' => '[{"type":"cron"}]', 'design' => '{"version":2}', 'last_executed' => '2026-03-04 05:06:07', 'archived_at' => '2026-03-05 00:00:00'],
-                ['version' => 1, 'name' => 'A', 'steps' => null, 'design' => 'not json', 'last_executed' => null, 'archived_at' => '2026-03-01 00:00:00'],
+                // A revision archived before v3 comes back in the current shape.
+                ['version' => '2', 'name' => 'B', 'design' => '{"version":2,"steps":[{"id":"a","type":"cron","name":"B","x":10,"y":20}],"links":[]}', 'last_executed' => '2026-03-04 05:06:07', 'archived_at' => '2026-03-05 00:00:00'],
+                ['version' => 1, 'name' => 'A', 'design' => 'not json', 'last_executed' => null, 'archived_at' => '2026-03-01 00:00:00'],
             ]);
 
         $versions = self::decode($this->controller->historyAction(self::flow(5, 'X')))['versions'];
 
         self::assertSame(
-            ['version' => 2, 'name' => 'B', 'steps' => [['type' => 'cron']], 'design' => ['version' => 2], 'lastExecuted' => '2026-03-04T05:06:07+00:00', 'archivedAt' => '2026-03-05T00:00:00+00:00'],
+            ['version' => 2, 'name' => 'B', 'design' => [
+                'version' => 3, 'steps' => [['id' => 'a', 'type' => 'cron', 'name' => 'B']], 'links' => [], 'start' => null, 'layout' => ['a' => ['x' => 10, 'y' => 20]],
+            ], 'lastExecuted' => '2026-03-04T05:06:07+00:00', 'archivedAt' => '2026-03-05T00:00:00+00:00'],
             $versions[0]
         );
-        self::assertSame(['version' => 1, 'name' => 'A', 'steps' => null, 'design' => null, 'lastExecuted' => null, 'archivedAt' => '2026-03-01T00:00:00+00:00'], $versions[1]);
+        self::assertSame(['version' => 1, 'name' => 'A', 'design' => null, 'lastExecuted' => null, 'archivedAt' => '2026-03-01T00:00:00+00:00'], $versions[1]);
     }
 
     public function testExportingAFlowReturnsTheDocumentAndAFilesystemFriendlyName(): void

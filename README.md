@@ -155,7 +155,7 @@ the informed headers/body and reports the HTTP status.
 | `OntologyEntity` | `aaxis_ontology_entity` | belongs to a system; owns attributes |
 | `OntologyEntityAttribute` | `aaxis_ontology_entity_attribute` | name, datatype (boolean/text/number/date/time/datetime/object/undefined), required |
 | `OntologyConnector` | `aaxis_ontology_connector` | belongs to a system; type + JSON config (per-type shape; secret values masked on every read) |
-| `OntologyFlow` | `aaxis_ontology_flow` | name, enabled, `type` (`native` = the two built-in flows, read-only; user flows are `flow` with a trigger step, `subflow` without — recomputed from the steps on every save), JSON `steps` `[{type, name, x, y}]` (step names unique per flow), JSON `design` (the editor's canvas state, restored when editing), `last_executed` (when the flow last ran — debug/Run Now, later the real triggers; empty = never), `last_modified` (never empty: the creation date, updated on every save) |
+| `OntologyFlow` | `aaxis_ontology_flow` | name, enabled, `type` (`native` = the two built-in flows, read-only; user flows are `flow` with a trigger step, `subflow` without — recomputed from the steps on every save), JSON `design` — the flow's one document: each step defined once (`{id, type, name, config}`, step names unique per flow), the links between them, and a separate `layout` with each step's position keyed by its id, `last_executed` (when the flow last ran — debug/Run Now, later the real triggers; empty = never), `last_modified` (never empty: the creation date, updated on every save) |
 | `OntologyData` | `aaxis_ontology_data` | latest version of a record; `(entity, unique_id)` unique; `payload` is `jsonb` |
 | `OntologyDataHistory` | `aaxis_ontology_data_history` | previous-value diffs per version; `(entity, unique_id, version)` unique |
 | `OntologyDataEvent` | `aaxis_ontology_data_events` | one row per flow execution (seen vs. changed ids) |
@@ -353,7 +353,8 @@ target environment can be checked for a same-named entity that is keyed differen
 
 Before anything is created, the import checks — and reports **every** problem at once:
 
-- the file is a flow export of a supported format and canvas version;
+- the file is a flow export of a supported format and canvas version (files exported before the
+  single-document format — version 1, with a separate step list — are still accepted and converted);
 - the flow name is not already taken here;
 - every referenced connector exists here with the same name, type and system (an ambiguous or
   incompletely described connector is refused rather than guessed);
@@ -361,6 +362,24 @@ Before anything is created, the import checks — and reports **every** problem 
 - the steps clear exactly the same rules the flow editor enforces when saving.
 
 Imported flows are always created **disabled**, so nothing starts running on the strength of a file.
+
+### The stored flow document
+
+A flow is stored — and exported — as one document. Each step is defined once, with everything
+about what it does; where it is drawn lives apart, keyed by the step's id:
+
+```json
+{
+  "version": 3,
+  "steps":  [{"id": "s1", "type": "cron", "name": "nightly", "config": {"enabled": true}},
+             {"id": "s2", "type": "logger", "name": "log", "config": {"message": "hi"}}],
+  "links":  [{"from": "s1", "fromPort": 0, "to": "s2"}],
+  "start":  null,
+  "layout": {"s1": {"x": 0, "y": 0}, "s2": {"x": 160, "y": 0, "inSide": "north"}}
+}
+```
+
+`layout` holds only drawing: the position and any anchor side changed from the default.
 
 ---
 

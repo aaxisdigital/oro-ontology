@@ -147,7 +147,7 @@ describe('OntologyFlowEditorComponent — copy / paste', () => {
 
     it('replaces the sub-flow start marker when a trigger is pasted', async () => {
         stubClipboard(copyDoc([{id: 't', type: 'subflow', name: 'Entry', x: 0, y: 0, config: {enabled: true}}]));
-        const editor = createEditor({flow: {id: 2, name: 'S', enabled: true, type: 'subflow', steps: [],
+        const editor = createEditor({flow: {id: 2, name: 'S', enabled: true, type: 'subflow',
             design: {version: 2, steps: [st('a', 'logger', 'a', 300, 0)], links: [], start: 'a'}}});
 
         await pasteAt(0, 200);

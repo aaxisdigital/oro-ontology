@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Aaxis\Bundle\OntologyBundle\Entity;
 
+use Aaxis\Bundle\OntologyBundle\Manager\FlowDesign;
 use Doctrine\DBAL\Types\Types;
 use Doctrine\ORM\Mapping as ORM;
 use Oro\Bundle\EntityConfigBundle\Metadata\Attribute\Config;
@@ -49,12 +50,13 @@ class OntologyFlow
     public const array TRIGGER_STEP_TYPES = ['cron', 'endpoint', 'entity_change', 'subflow'];
 
     /**
-     * Canvas format of the `design` column. MUST track DESIGN_VERSION in
-     * Resources/js-src/app/components/flow-editor-component.ts: the editor treats a design of any
-     * other version as corrupted and opens an EMPTY canvas, so an imported flow carrying one would
+     * Format of the `design` column — the flow's ONE stored document ({@see \Aaxis\Bundle\OntologyBundle\Manager\FlowDesign}:
+     * step definitions + links + start + a layout keyed by step id). MUST track DESIGN_VERSION in
+     * Resources/js-src/app/components/flow-editor-component.ts: the editor upgrades v2 and treats
+     * any other version as corrupted (an EMPTY canvas), so an imported flow carrying one would
      * still be scheduled and executed (the runner reads design.steps) while being uneditable.
      */
-    public const int DESIGN_VERSION = 2;
+    public const int DESIGN_VERSION = 3;
 
     /** Every step type the editor toolbox offers (triggers + actions + operations). */
     public const array STEP_TYPES = [
@@ -95,13 +97,12 @@ class OntologyFlow
     #[ORM\Column(name: 'type', type: Types::STRING, length: 16, options: ['default' => self::TYPE_SUBFLOW])]
     private string $type = self::TYPE_SUBFLOW;
 
-    #[ORM\Column(name: 'steps', type: Types::JSON, nullable: true, options: ['jsonb' => true])]
-    private ?array $steps = null;
-
     /**
-     * The editor's canvas representation (versioned: step tiles + toolbox state), owned by the
-     * flow editor UI. Kept separate from `steps` (the logical step list): the editor restores
-     * from `design` and treats an unreadable/outdated value as corrupted, starting empty.
+     * The flow itself — ONE versioned document: each step DEFINED once (id, type, name, config),
+     * the links and start marker between ids, and the canvas `layout` keyed by step id
+     * ({@see FlowDesign}). The runners execute its steps + links; the editor draws it and treats
+     * an unreadable/outdated value as corrupted, starting empty. (The separate `steps` column
+     * that duplicated the definitions was dropped by v1_21.)
      */
     #[ORM\Column(name: 'design', type: Types::JSON, nullable: true, options: ['jsonb' => true])]
     private ?array $design = null;
@@ -244,21 +245,14 @@ class OntologyFlow
     }
 
     /**
-     * @return array<int|string, mixed>|null
+     * The step DEFINITIONS of the design ([{id, type, name, config}]) — derived, not stored: the
+     * design is the flow's only copy of its steps since v1_21 (null = none).
+     *
+     * @return array<int, mixed>|null
      */
     public function getSteps(): ?array
     {
-        return $this->steps;
-    }
-
-    /**
-     * @param array<int|string, mixed>|null $steps
-     */
-    public function setSteps(?array $steps): self
-    {
-        $this->steps = $steps;
-
-        return $this;
+        return FlowDesign::steps($this->design);
     }
 
     /**

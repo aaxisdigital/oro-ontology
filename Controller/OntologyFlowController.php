@@ -11,6 +11,7 @@ use Aaxis\Bundle\OntologyBundle\Exception\FlowStepFailure;
 use Aaxis\Bundle\OntologyBundle\Manager\DebugContextPreview;
 use Aaxis\Bundle\OntologyBundle\Manager\FlowDebugExecutor;
 use Aaxis\Bundle\OntologyBundle\Manager\FlowPortability;
+use Aaxis\Bundle\OntologyBundle\Manager\FlowDesign;
 use Aaxis\Bundle\OntologyBundle\Manager\FlowHistoryArchiver;
 use Aaxis\Bundle\OntologyBundle\Manager\FlowStepValidator;
 use Aaxis\Bundle\OntologyBundle\Manager\OntologyFlowEventEmitter;
@@ -31,10 +32,9 @@ use Symfony\Contracts\Translation\TranslatorInterface;
 /**
  * View of the Ontology "Flow" records, rendered by the reusable TypeScript DataGrid
  * widget (flow-component) via the JSON endpoint below, plus the flow editor page
- * (flow-editor-component): top bar (name, enabled switch, cancel/save) over a dot-matrix
- * canvas holding the draggable step toolbox and the placed step tiles ({type, name, x, y},
- * persisted in `steps`; step names are unique per flow). Wiring steps together is the next
- * design step.
+ * (flow-editor-component), which saves the flow as ONE document — the `design`: step
+ * definitions, links, start marker and a layout keyed by step id ({@see FlowDesign}; step names
+ * are unique per flow).
  *
  * Only user-created flows can be edited; the two built-in flows seeded by the data fixture
  * (type = native) are read-only. A user flow's type is recomputed from its steps on every
@@ -219,7 +219,7 @@ class OntologyFlowController extends AbstractOntologyController
     public function historyAction(OntologyFlow $entity): JsonResponse
     {
         $rows = $this->registry()->getConnection()->fetchAllAssociative(
-            'SELECT version, name, steps, design, last_executed, archived_at
+            'SELECT version, name, design, last_executed, archived_at
              FROM aaxis_ontology_flow_history
              WHERE flow_id = ?
              ORDER BY version DESC',
@@ -233,8 +233,7 @@ class OntologyFlowController extends AbstractOntologyController
             'versions' => array_map(static fn (array $row): array => [
                 'version' => (int) $row['version'],
                 'name' => $row['name'],
-                'steps' => json_decode((string) $row['steps'], true),
-                'design' => json_decode((string) $row['design'], true),
+                'design' => FlowDesign::upgrade(json_decode((string) $row['design'], true)),
                 'lastExecuted' => $atom($row['last_executed']),
                 'archivedAt' => $atom($row['archived_at']),
             ], $rows),
@@ -796,9 +795,9 @@ class OntologyFlowController extends AbstractOntologyController
     }
 
     /**
-     * Creates/updates a flow from a JSON body ({name, enabled, steps}). The type is deliberately
-     * never read from the payload — it is recomputed from the steps on every save (native flows
-     * never reach this method).
+     * Creates/updates a flow from a JSON body ({design}). Name, enabled flag, type and trigger
+     * type are never read from the payload — they are derived from the design's steps on every
+     * save (native flows never reach this method).
      */
     private function save(OntologyFlow $entity, Request $request): JsonResponse
     {
@@ -810,7 +809,6 @@ class OntologyFlowController extends AbstractOntologyController
         // Snapshot the STORED definition before the payload mutates the entity — the archiver
         // needs the version being replaced (history is written only for executed revisions).
         $previousName = (string) $entity->getName();
-        $previousSteps = $entity->getSteps();
         $previousDesign = $entity->getDesign();
 
         // The flow's NAME is the TRIGGER STEP's name (the top-bar input is gone) — a triggerless
@@ -839,9 +837,7 @@ class OntologyFlowController extends AbstractOntologyController
             $this->container->get(FlowHistoryArchiver::class)->archiveIfExecuted(
                 $entity->getId(),
                 $previousName,
-                $previousSteps,
                 $previousDesign,
-                $entity->getSteps(),
                 $entity->getDesign()
             );
         }
@@ -854,28 +850,31 @@ class OntologyFlowController extends AbstractOntologyController
     }
 
     /**
-     * Applies the payload's `design` and `steps` (each only when present) to the entity, or
-     * returns the error response for an unusable one.
+     * Applies the payload's `design` — the flow's ONE document ({@see FlowDesign}; an older v2
+     * design is upgraded) — to the entity, or returns the error response for an unusable one. A
+     * payload without `design` changes nothing.
      *
      * @param array<string, mixed> $payload
      */
     private function applyDefinition(OntologyFlow $entity, array $payload): ?JsonResponse
     {
-        if (\array_key_exists('design', $payload)) {
-            // The design is the editor's own (versioned) canvas representation — stored opaquely;
-            // the editor validates it on load and treats unreadable values as corrupted.
-            if ($payload['design'] !== null && !\is_array($payload['design'])) {
-                return new JsonResponse(['success' => false, 'message' => 'Invalid design.'], 400);
-            }
-            $entity->setDesign($payload['design']);
-        }
-        if (!\array_key_exists('steps', $payload)) {
+        if (!\array_key_exists('design', $payload)) {
             return null;
+        }
+        $design = FlowDesign::upgrade($payload['design']);
+        if ($design === null) {
+            $entity->setDesign(null);
+
+            return null;
+        }
+        $problem = FlowDesign::problem($design);
+        if ($problem !== null) {
+            return new JsonResponse(['success' => false, 'message' => $problem], 400);
         }
 
         // The same rules an IMPORTED flow must clear — see Manager/FlowStepValidator.
         $validator = $this->container->get(FlowStepValidator::class);
-        $steps = $validator->normalize($payload['steps']);
+        $steps = $validator->normalize($design['steps']);
         // Only STRUCTURAL problems block a save (duplicate names): incomplete/invalid step
         // configs are storable — the editor marks them red and the flow cannot RUN until they are
         // fixed (the executor re-checks the FULL bar).
@@ -886,7 +885,7 @@ class OntologyFlowController extends AbstractOntologyController
             default => null,
         };
         if ($rejection === null) {
-            $entity->setSteps($steps === [] ? null : $steps);
+            $entity->setDesign($design);
         }
 
         return $rejection;
@@ -935,7 +934,7 @@ class OntologyFlowController extends AbstractOntologyController
             // Read-only in the UI: native = the two seeded built-ins (edit is disabled for them);
             // user flows are `flow`/`subflow`, recomputed from the steps on every save.
             'type' => $flow->getType(),
-            'steps' => $flow->getSteps(),
+            // The flow's one document (step definitions, links, start, layout — see FlowDesign).
             'design' => $flow->getDesign(),
             'lastExecuted' => $flow->getLastExecuted()?->format(\DateTimeInterface::ATOM),
             'lastFinished' => $flow->getLastFinished()?->format(\DateTimeInterface::ATOM),

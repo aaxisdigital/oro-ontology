@@ -59,6 +59,26 @@ class FlowPortabilityTest extends TestCase
         $this->portability = new FlowPortability($this->doctrine, $translator, $this->validator);
     }
 
+    /**
+     * A v3 design holding these step definitions (ids default to s1, s2…), each placed at the origin.
+     *
+     * @param array<int, mixed> $steps
+     *
+     * @return array<string, mixed>
+     */
+    private static function design(array $steps, array $links = []): array
+    {
+        $layout = [];
+        foreach ($steps as $i => $step) {
+            if (\is_array($step)) {
+                $steps[$i] = ['id' => $step['id'] ?? 's' . ($i + 1)] + $step;
+                $layout[$steps[$i]['id']] = ['x' => 0, 'y' => 0];
+            }
+        }
+
+        return ['version' => 3, 'steps' => array_values($steps), 'links' => $links, 'start' => null, 'layout' => $layout];
+    }
+
     private function connectorRepository(): ObjectRepository
     {
         $repository = $this->createMock(ObjectRepository::class);
@@ -155,34 +175,36 @@ class FlowPortabilityTest extends TestCase
         $this->addFlow(9, 'Enrich');
         $this->addEntity('Erp', 'Order', 'number');
         $steps = [
-            ['type' => 'cron', 'name' => 'Nightly', 'config' => ['enabled' => true]],
-            ['type' => 'invoke', 'name' => 'Call', 'config' => ['connector' => '3', 'path' => '/x']],
-            ['type' => 'sub_flow', 'name' => 'Sub', 'config' => ['subflow' => 9]],
-            ['type' => 'entity_read', 'name' => 'Read', 'config' => ['system' => ' Erp ', 'entity' => 'Order']],
-            ['type' => 'entity_write', 'name' => 'Write', 'config' => ['system' => 'Crm', 'entity' => 'Lead']],
-            ['type' => 'logger', 'name' => 'Log'],
+            ['id' => 'a', 'type' => 'cron', 'name' => 'Nightly', 'config' => ['enabled' => true]],
+            ['id' => 'b', 'type' => 'invoke', 'name' => 'Call', 'config' => ['connector' => '3', 'path' => '/x']],
+            ['id' => 'c', 'type' => 'sub_flow', 'name' => 'Sub', 'config' => ['subflow' => 9]],
+            ['id' => 'd', 'type' => 'entity_read', 'name' => 'Read', 'config' => ['system' => ' Erp ', 'entity' => 'Order']],
+            ['id' => 'e', 'type' => 'entity_write', 'name' => 'Write', 'config' => ['system' => 'Crm', 'entity' => 'Lead']],
+            ['id' => 'f', 'type' => 'logger', 'name' => 'Log'],
         ];
-        $flow = (new OntologyFlow())->setName('Nightly')->setType(OntologyFlow::TYPE_FLOW)->setSteps($steps)
-            ->setDesign(['version' => 2, 'steps' => $steps, 'links' => [['from' => 'a', 'to' => 'b']]]);
+        $flow = (new OntologyFlow())->setName('Nightly')->setType(OntologyFlow::TYPE_FLOW)
+            ->setDesign(self::design($steps, [['from' => 'a', 'fromPort' => 0, 'to' => 'b']]));
 
         $document = $this->portability->export($flow);
 
         self::assertSame('aaxis-ontology-flow', $document['format']);
-        self::assertSame(1, $document['version']);
+        self::assertSame(2, $document['version']);
         self::assertMatchesRegularExpression('/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\+00:00$/', $document['exportedAt']);
         self::assertSame('Nightly', $document['flow']['name']);
         self::assertSame(OntologyFlow::TYPE_FLOW, $document['flow']['type']);
         $expectedSteps = [
             $steps[0],
-            ['type' => 'invoke', 'name' => 'Call', 'config' => ['path' => '/x', 'connectorRef' => ['name' => 'Erp api', 'type' => 'rest_api', 'system' => 'Erp']]],
-            ['type' => 'sub_flow', 'name' => 'Sub', 'config' => ['subflowRef' => ['name' => 'Enrich']]],
+            ['id' => 'b', 'type' => 'invoke', 'name' => 'Call', 'config' => ['path' => '/x', 'connectorRef' => ['name' => 'Erp api', 'type' => 'rest_api', 'system' => 'Erp']]],
+            ['id' => 'c', 'type' => 'sub_flow', 'name' => 'Sub', 'config' => ['subflowRef' => ['name' => 'Enrich']]],
             $steps[3],
             $steps[4],
             $steps[5],
         ];
-        self::assertSame($expectedSteps, $document['flow']['steps']);
+        // The design is the document's one copy of the steps, layout included.
+        self::assertArrayNotHasKey('steps', $document['flow']);
         self::assertSame($expectedSteps, $document['flow']['design']['steps']);
-        self::assertSame([['from' => 'a', 'to' => 'b']], $document['flow']['design']['links']);
+        self::assertSame([['from' => 'a', 'fromPort' => 0, 'to' => 'b']], $document['flow']['design']['links']);
+        self::assertSame(['x' => 0, 'y' => 0], $document['flow']['design']['layout']['f']);
         self::assertSame([
             ['system' => 'Erp', 'entity' => 'Order', 'uniqueAttribute' => 'number'],
             ['system' => 'Crm', 'entity' => 'Lead', 'uniqueAttribute' => null],
@@ -196,7 +218,7 @@ class FlowPortabilityTest extends TestCase
             ['type' => 'entity_write', 'name' => 'Half', 'config' => ['system' => 'Erp', 'entity' => 'payload.e', 'entity_dwl' => true]],
         ];
 
-        $document = $this->portability->export((new OntologyFlow())->setName('Dyn')->setSteps($steps));
+        $document = $this->portability->export((new OntologyFlow())->setName('Dyn')->setDesign(self::design($steps)));
 
         self::assertSame([], $document['entities']);
     }
@@ -204,14 +226,14 @@ class FlowPortabilityTest extends TestCase
     public function testAComputedSubflowNameTravelsAsItIs(): void
     {
         $steps = [
-            ['type' => 'cron', 'name' => 'Dispatch', 'config' => ['enabled' => true, 'expression' => '* * * * *']],
-            ['type' => 'sub_flow', 'name' => 'Call', 'config' => ['subflow' => "'handle-' ++ dt", 'subflow_dwl' => true]],
-            ['type' => 'foreach', 'name' => 'Loop', 'config' => ['subflow' => 'op', 'subflow_dwl' => true, 'array' => 'rows', 'item' => 'row']],
+            ['id' => 't', 'type' => 'cron', 'name' => 'Dispatch', 'config' => ['enabled' => true, 'expression' => '* * * * *']],
+            ['id' => 'c', 'type' => 'sub_flow', 'name' => 'Call', 'config' => ['subflow' => "'handle-' ++ dt", 'subflow_dwl' => true]],
+            ['id' => 'l', 'type' => 'foreach', 'name' => 'Loop', 'config' => ['subflow' => 'op', 'subflow_dwl' => true, 'array' => 'rows', 'item' => 'row']],
         ];
-        $flow = (new OntologyFlow())->setName('Dispatch')->setSteps($steps)->setDesign(['version' => 2, 'steps' => $steps, 'links' => []]);
+        $flow = (new OntologyFlow())->setName('Dispatch')->setDesign(self::design($steps));
 
         $document = $this->portability->export($flow);
-        self::assertSame($steps, $document['flow']['steps']);
+        self::assertSame($steps, $document['flow']['design']['steps']);
 
         // Not a raw id: the import keeps it (an id would have been refused as raw_subflow_id).
         $imported = $this->portability->import($document);
@@ -223,8 +245,7 @@ class FlowPortabilityTest extends TestCase
     {
         $document = $this->portability->export((new OntologyFlow())->setName('Empty'));
 
-        self::assertSame([], $document['flow']['steps']);
-        self::assertNull($document['flow']['design']);
+        self::assertSame(['name' => 'Empty', 'type' => OntologyFlow::TYPE_SUBFLOW, 'design' => null], $document['flow']);
         self::assertSame([], $document['entities']);
     }
 
@@ -237,7 +258,7 @@ class FlowPortabilityTest extends TestCase
             ['type' => 'sub_flow', 'name' => 'Gone', 'config' => ['subflow' => 404]],
             ['type' => 'sub_flow', 'config' => ['subflow' => 5]],
         ];
-        $flow = (new OntologyFlow())->setName('Broken')->setSteps($steps)->setDesign(['steps' => $steps]);
+        $flow = (new OntologyFlow())->setName('Broken')->setDesign(['steps' => $steps]);
 
         self::assertSame([
             'malformed_step',
@@ -265,8 +286,8 @@ class FlowPortabilityTest extends TestCase
             'not an object' => ['flow', 'invalid_format'],
             'a list' => [[1, 2], 'invalid_format'],
             'wrong format' => [['format' => 'other', 'version' => 1], 'invalid_format'],
-            'wrong version' => [['format' => 'aaxis-ontology-flow', 'version' => 2], 'unsupported_version {"{{ version }}":"2","{{ supported }}":"1"}'],
-            'unreadable version' => [['format' => 'aaxis-ontology-flow', 'version' => [1]], 'unsupported_version {"{{ version }}":"?","{{ supported }}":"1"}'],
+            'wrong version' => [['format' => 'aaxis-ontology-flow', 'version' => 3], 'unsupported_version {"{{ version }}":"3","{{ supported }}":"2"}'],
+            'unreadable version' => [['format' => 'aaxis-ontology-flow', 'version' => [1]], 'unsupported_version {"{{ version }}":"?","{{ supported }}":"2"}'],
             'no flow' => [$head, 'invalid_format'],
             'flow as list' => [$head + ['flow' => [1]], 'invalid_format'],
         ];
@@ -305,11 +326,11 @@ class FlowPortabilityTest extends TestCase
             'scalar design' => [['name' => 'N', 'design' => 'x'], ['invalid_format']],
             'other design version' => [
                 ['name' => 'N', 'design' => ['version' => 1, 'steps' => []]],
-                ['unsupported_design {"{{ version }}":"1","{{ supported }}":"2"}'],
+                ['unsupported_design {"{{ version }}":"1","{{ supported }}":"3"}'],
             ],
             'unreadable design version' => [
                 ['name' => 'N', 'design' => ['steps' => []]],
-                ['unsupported_design {"{{ version }}":"?","{{ supported }}":"2"}'],
+                ['unsupported_design {"{{ version }}":"?","{{ supported }}":"3"}'],
             ],
             'steps disagree with the design' => [
                 ['name' => 'N', 'steps' => [$step([], 'A')], 'design' => $design([$step([], 'B')])],
@@ -373,14 +394,14 @@ class FlowPortabilityTest extends TestCase
         $this->addFlow(20, 'Enrich');
         $this->addEntity('Erp', 'Order', 'number');
         $steps = [
-            ['type' => 'cron', 'name' => ' Imported nightly ', 'config' => ['enabled' => true, 'expression' => '* * * * *']],
-            ['type' => 'invoke', 'name' => 'Call', 'config' => ['connectorRef' => ['name' => 'Erp api', 'type' => 'rest_api', 'system' => 'Erp']]],
-            ['type' => 'invoke', 'name' => 'Call again', 'config' => ['connectorRef' => ['name' => 'Erp api', 'type' => 'rest_api', 'system' => 'Erp']]],
-            ['type' => 'sub_flow', 'name' => 'Sub', 'config' => ['subflowRef' => ['name' => 'Enrich']]],
-            ['type' => 'sub_flow', 'name' => 'Sub again', 'config' => ['subflowRef' => ['name' => 'Enrich']]],
-            ['type' => 'entity_read', 'name' => 'Read', 'config' => ['system' => 'Erp', 'entity' => 'Order']],
+            ['id' => 'a', 'type' => 'cron', 'name' => ' Imported nightly ', 'config' => ['enabled' => true, 'expression' => '* * * * *']],
+            ['id' => 'b', 'type' => 'invoke', 'name' => 'Call', 'config' => ['connectorRef' => ['name' => 'Erp api', 'type' => 'rest_api', 'system' => 'Erp']]],
+            ['id' => 'c', 'type' => 'invoke', 'name' => 'Call again', 'config' => ['connectorRef' => ['name' => 'Erp api', 'type' => 'rest_api', 'system' => 'Erp']]],
+            ['id' => 'd', 'type' => 'sub_flow', 'name' => 'Sub', 'config' => ['subflowRef' => ['name' => 'Enrich']]],
+            ['id' => 'e', 'type' => 'sub_flow', 'name' => 'Sub again', 'config' => ['subflowRef' => ['name' => 'Enrich']]],
+            ['id' => 'f', 'type' => 'entity_read', 'name' => 'Read', 'config' => ['system' => 'Erp', 'entity' => 'Order']],
         ];
-        $design = ['version' => 2, 'steps' => $steps, 'links' => []];
+        $design = self::design($steps, [['from' => 'a', 'fromPort' => 0, 'to' => 'b']]);
         $persisted = null;
         $this->em->expects(self::once())->method('persist')->willReturnCallback(static function (OntologyFlow $flow) use (&$persisted): void {
             $persisted = $flow;
@@ -389,8 +410,8 @@ class FlowPortabilityTest extends TestCase
 
         $flow = $this->portability->import([
             'format' => 'aaxis-ontology-flow',
-            'version' => 1,
-            'flow' => ['name' => 'Document name', 'steps' => $steps, 'design' => $design],
+            'version' => 2,
+            'flow' => ['name' => 'Document name', 'design' => $design],
             'entities' => [['system' => 'Erp', 'entity' => 'Order', 'uniqueAttribute' => 'number']],
         ]);
 
@@ -401,15 +422,44 @@ class FlowPortabilityTest extends TestCase
         self::assertSame('cron', $flow->getTriggerType());
         self::assertEqualsWithDelta(time(), $flow->getLastModified()->getTimestamp(), 5);
         $expected = [
-            ['type' => 'cron', 'name' => ' Imported nightly ', 'config' => ['enabled' => false, 'expression' => '* * * * *']],
-            ['type' => 'invoke', 'name' => 'Call', 'config' => ['connector' => '10']],
-            ['type' => 'invoke', 'name' => 'Call again', 'config' => ['connector' => '10']],
-            ['type' => 'sub_flow', 'name' => 'Sub', 'config' => ['subflow' => '20']],
-            ['type' => 'sub_flow', 'name' => 'Sub again', 'config' => ['subflow' => '20']],
+            ['id' => 'a', 'type' => 'cron', 'name' => ' Imported nightly ', 'config' => ['enabled' => false, 'expression' => '* * * * *']],
+            ['id' => 'b', 'type' => 'invoke', 'name' => 'Call', 'config' => ['connector' => '10']],
+            ['id' => 'c', 'type' => 'invoke', 'name' => 'Call again', 'config' => ['connector' => '10']],
+            ['id' => 'd', 'type' => 'sub_flow', 'name' => 'Sub', 'config' => ['subflow' => '20']],
+            ['id' => 'e', 'type' => 'sub_flow', 'name' => 'Sub again', 'config' => ['subflow' => '20']],
             $steps[5],
         ];
         self::assertSame($expected, $flow->getSteps());
-        self::assertSame($expected, $flow->getDesign()['steps']);
+        self::assertSame(['links' => $design['links'], 'layout' => $design['layout']], array_intersect_key($flow->getDesign(), ['links' => 1, 'layout' => 1]));
+    }
+
+    public function testAVersionOneDocumentIsImportedInTheCurrentShape(): void
+    {
+        $steps = [
+            ['type' => 'cron', 'name' => 'Old', 'x' => 10, 'y' => 20, 'config' => ['enabled' => true, 'expression' => '* * * * *']],
+            ['type' => 'logger', 'name' => 'Log', 'x' => 170, 'y' => 20, 'config' => ['message' => 'hi']],
+        ];
+        $design = ['version' => 2, 'steps' => [
+            ['id' => 'a', 'type' => 'cron', 'name' => 'Old', 'x' => 10, 'y' => 20, 'config' => ['enabled' => true, 'expression' => '* * * * *']],
+            ['id' => 'b', 'type' => 'logger', 'name' => 'Log', 'x' => 170, 'y' => 20, 'config' => ['message' => 'hi'], 'inSide' => 'north'],
+        ], 'links' => [['from' => 'a', 'fromPort' => 0, 'to' => 'b']], 'toolbox' => ['x' => 1]];
+
+        $flow = $this->portability->import([
+            'format' => 'aaxis-ontology-flow',
+            'version' => 1,
+            'flow' => ['name' => 'Old', 'steps' => $steps, 'design' => $design],
+        ]);
+
+        self::assertSame([
+            'version' => 3,
+            'steps' => [
+                ['id' => 'a', 'type' => 'cron', 'name' => 'Old', 'config' => ['enabled' => false, 'expression' => '* * * * *']],
+                ['id' => 'b', 'type' => 'logger', 'name' => 'Log', 'config' => ['message' => 'hi']],
+            ],
+            'links' => [['from' => 'a', 'fromPort' => 0, 'to' => 'b']],
+            'start' => null,
+            'layout' => ['a' => ['x' => 10, 'y' => 20], 'b' => ['x' => 170, 'y' => 20, 'inSide' => 'north']],
+        ], $flow->getDesign());
     }
 
     public function testATriggerlessSubflowFileKeepsTheDocumentName(): void
@@ -435,7 +485,8 @@ class FlowPortabilityTest extends TestCase
             'flow' => ['name' => 'N', 'steps' => [['type' => 'subflow', 'name' => 'Entry'], 'kept']],
         ]);
 
-        self::assertSame([['type' => 'subflow', 'name' => 'Entry', 'config' => ['enabled' => false]], 'kept'], $flow->getSteps());
+        // A version-1 file without a design: the design is built from its steps (malformed ones dropped).
+        self::assertSame([['id' => 'step-1', 'type' => 'subflow', 'name' => 'Entry', 'config' => ['enabled' => false]]], $flow->getSteps());
     }
 
     public function testTheTriggerNameMustBeFreeToo(): void

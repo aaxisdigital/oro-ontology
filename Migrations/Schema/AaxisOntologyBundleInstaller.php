@@ -24,7 +24,7 @@ class AaxisOntologyBundleInstaller implements Installation
     #[\Override]
     public function getMigrationVersion(): string
     {
-        return 'v1_20';
+        return 'v1_21';
     }
 
     #[\Override]
@@ -164,7 +164,6 @@ class AaxisOntologyBundleInstaller implements Installation
         $table->addColumn('name', 'string', ['length' => 128]);
         $table->addColumn('enabled', 'boolean', ['default' => true]);
         $table->addColumn('type', 'string', ['length' => 16, 'default' => 'subflow']);
-        $table->addColumn('steps', 'json', ['notnull' => false, 'columnDefinition' => self::JSONB_NULL]);
         $table->addColumn('design', 'json', ['notnull' => false, 'columnDefinition' => self::JSONB_NULL]);
         $table->addColumn('last_executed', 'datetime', ['notnull' => false]);
         $table->addColumn('last_finished', 'datetime', ['notnull' => false]);
@@ -180,7 +179,6 @@ class AaxisOntologyBundleInstaller implements Installation
         $table->addColumn('flow_id', 'integer');
         $table->addColumn('version', 'integer');
         $table->addColumn('name', 'string', ['length' => 128]);
-        $table->addColumn('steps', 'json', ['notnull' => false, 'columnDefinition' => self::JSONB_NULL]);
         $table->addColumn('design', 'json', ['notnull' => false, 'columnDefinition' => self::JSONB_NULL]);
         $table->addColumn('last_executed', 'datetime', ['notnull' => false]);
         $table->addColumn('archived_at', 'datetime', []);

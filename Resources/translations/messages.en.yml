@@ -404,7 +404,7 @@ aaxis:
             invalid_dwl: 'Step "{{ name }}" has an invalid DWL script: {{ error }}'
         flow_portability:
             invalid_format: 'This file is not a valid flow export.'
-            unsupported_version: 'This file was exported in format version {{ version }}; this version supports {{ supported }}.'
+            unsupported_version: 'This file was exported in format version {{ version }}; this environment reads versions 1 to {{ supported }}.'
             invalid_name: 'The exported flow has no usable name.'
             name_taken: 'A flow named "{{ name }}" already exists here — rename it (or the exported flow) before importing.'
             connector_missing: 'No connector named "{{ name }}" of type "{{ type }}" exists here.'
@@ -416,7 +416,7 @@ aaxis:
             invalid_steps: 'The exported steps are malformed and cannot be imported.'
             raw_connector_id: 'This file still holds raw connector ids instead of connector names — re-export it from a current version.'
             too_large: 'That file is too large to be a flow export.'
-            unsupported_design: 'This file holds a canvas of version {{ version }}; this environment reads version {{ supported }}. Re-export it from a matching version.'
+            unsupported_design: 'This file holds a canvas of version {{ version }}; this environment reads versions 2 and {{ supported }}. Re-export it from a matching version.'
             steps_design_mismatch: 'This file''s steps and canvas describe different flows and cannot be imported.'
             malformed_step: 'This flow holds a malformed step and cannot be exported.'
             incomplete_connector_ref: 'The connector reference "{{ name }}" is incomplete (name, type and system are all required).'

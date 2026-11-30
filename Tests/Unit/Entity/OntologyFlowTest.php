@@ -37,8 +37,7 @@ class OntologyFlowTest extends TestCase
         $result = $flow->setName('Nightly')
             ->setEnabled(false)
             ->setType(OntologyFlow::TYPE_NATIVE)
-            ->setSteps([['type' => 'cron']])
-            ->setDesign(['version' => 2])
+            ->setDesign(['version' => 3, 'steps' => [['id' => 'a', 'type' => 'cron']], 'links' => [], 'start' => null, 'layout' => ['a' => ['x' => 0, 'y' => 0]]])
             ->setTriggerType('cron')
             ->setLastExecuted($stamp)
             ->setLastFinished($stamp)
@@ -48,8 +47,9 @@ class OntologyFlowTest extends TestCase
         self::assertSame('Nightly', $flow->getName());
         self::assertFalse($flow->isEnabled());
         self::assertTrue($flow->isNative());
-        self::assertSame([['type' => 'cron']], $flow->getSteps());
-        self::assertSame(['version' => 2], $flow->getDesign());
+        // The steps are the design's definitions — there is no second copy.
+        self::assertSame([['id' => 'a', 'type' => 'cron']], $flow->getSteps());
+        self::assertSame('cron', $flow->getDesign()['steps'][0]['type']);
         self::assertSame('cron', $flow->getTriggerType());
         self::assertSame($stamp, $flow->getLastExecuted());
         self::assertSame($stamp, $flow->getLastFinished());
@@ -127,6 +127,6 @@ class OntologyFlowTest extends TestCase
         foreach (OntologyFlow::TRIGGER_STEP_TYPES as $trigger) {
             self::assertContains($trigger, OntologyFlow::STEP_TYPES);
         }
-        self::assertSame(2, OntologyFlow::DESIGN_VERSION);
+        self::assertSame(3, OntologyFlow::DESIGN_VERSION);
     }
 }

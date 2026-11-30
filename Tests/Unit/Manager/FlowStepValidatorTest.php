@@ -32,17 +32,18 @@ class FlowStepValidatorTest extends TestCase
         return ['type' => $type, 'name' => $name, 'x' => 0, 'y' => 0, 'config' => $config];
     }
 
-    public function testNormalizeKeepsTheStoredShape(): void
+    public function testNormalizeKeepsTheDefinitionOfEachStep(): void
     {
         self::assertSame([], $this->validator->normalize(null));
         self::assertSame(
             [
-                ['type' => 'cron', 'name' => 'Nightly', 'x' => 0, 'y' => 12, 'config' => ['expression' => '* * * * *']],
-                ['type' => 'logger', 'name' => 'Log', 'x' => 3, 'y' => 0, 'config' => null],
+                ['type' => 'cron', 'name' => 'Nightly', 'config' => ['expression' => '* * * * *']],
+                ['type' => 'logger', 'name' => 'Log', 'config' => null],
             ],
+            // Ids, positions (a design keeps them in its layout) and anything else are not part of it.
             $this->validator->normalize([
-                ['type' => 'cron', 'name' => '  Nightly ', 'x' => -5, 'y' => '12.7', 'config' => ['expression' => '* * * * *'], 'extra' => 1],
-                ['type' => 'logger', 'name' => 'Log', 'x' => 3.2, 'y' => 0],
+                ['id' => 'a', 'type' => 'cron', 'name' => '  Nightly ', 'config' => ['expression' => '* * * * *'], 'extra' => 1],
+                ['type' => 'logger', 'name' => 'Log', 'x' => 'left'],
             ])
         );
     }
@@ -67,8 +68,6 @@ class FlowStepValidatorTest extends TestCase
             'blank name' => [[['name' => '  '] + $ok]],
             'non-string name' => [[['name' => 5] + $ok]],
             'overlong name' => [[['name' => str_repeat('é', 65)] + $ok]],
-            'missing coordinate' => [[['type' => 'logger', 'name' => 'L', 'x' => 0]]],
-            'non-numeric coordinate' => [[['x' => 'left'] + $ok]],
             'list config' => [[['config' => [1, 2]] + $ok]],
             'scalar config' => [[['config' => 'x'] + $ok]],
         ];
