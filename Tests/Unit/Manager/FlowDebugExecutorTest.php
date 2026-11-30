@@ -1167,6 +1167,23 @@ class FlowDebugExecutorTest extends FlowDebugExecutorTestCase
         self::assertSame(['t', 'a', 'b'], $this->executor->lastExecutedIds());
     }
 
+    public function testAnEventStepLeavesItsLogMessageButNoStepRow(): void
+    {
+        $this->executor->execute(
+            [
+                self::step('t', 'cron', null, 'Main'),
+                self::step('e', 'event', ['value' => 'hello'], 'Say'),
+                // A stored log_event (from before the switch was removed) changes nothing.
+                self::step('f', 'event', ['value' => 'again', 'log_event' => true], 'Again'),
+            ],
+            [self::link('t', 'e'), self::link('e', 'f')],
+            []
+        );
+
+        self::assertSame(['flow-start', 'step', 'log-message', 'log-message', 'flow-finish'], $this->eventKinds());
+        self::assertSame(['t', 'e', 'f'], $this->executor->lastExecutedIds());
+    }
+
     public function testAQuietCallSubflowDropsItsBoundariesButNotTheSubflowsOwnSteps(): void
     {
         $this->subflow(20, 'Enrich', [

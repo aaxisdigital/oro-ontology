@@ -3286,8 +3286,9 @@ class OntologyFlowEditorComponent extends BaseComponent {
         const sections: SettingsSection[] = typed ?? [];
         // Every non-trigger step gets the "Log event" switch on the actions row (left of the
         // buttons); triggers record their run's boundaries and have none.
-        // An inner flow opens its runs like a subflow trigger does — no switch either.
-        const logEvent = this.stepMeta[step.type].category === 'trigger' || this.isInner(step)
+        // An inner flow opens its runs like a subflow trigger does — no switch either. Nor does an
+        // Event step: its log-message IS the event, and it never leaves a step row of its own.
+        const logEvent = this.stepMeta[step.type].category === 'trigger' || this.isInner(step) || step.type === 'event'
             ? null
             : this.logEventSwitch(step.config || {});
         if (logEvent) {
@@ -3934,7 +3935,8 @@ class OntologyFlowEditorComponent extends BaseComponent {
         return {
             ...ruled([['value', () => (value.value().trim() === '' ? __('aaxis.ontology.flow_editor.event_value_required') : '')]]),
             fields: {value: value.$textarea},
-            merge: config => ({...config, value: value.value(), value_dwl: value.isDwl()})
+            // `log_event` is dropped: an Event step has no switch (older configs may carry one).
+            merge: ({log_event: _ignored, ...config}) => ({...config, value: value.value(), value_dwl: value.isDwl()})
         };
     }
 

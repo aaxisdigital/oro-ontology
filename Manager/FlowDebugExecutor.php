@@ -467,9 +467,9 @@ class FlowDebugExecutor
      * (config `log_event`, absent = on), offered on every non-trigger type for stable flows that
      * would otherwise flood the Events page. It covers the step's own `step` row, an Entity
      * Write's `data-upsert` and — for sub_flow/foreach — the subflow-start/-finish of the runs it
-     * invokes. Failures (flow-exception) are ALWAYS recorded, and an "Event" step's log-message is
-     * its purpose, not a trail row, so it stays. Triggers have no switch: theirs follows the run
-     * (dropped only in a QUIET nested run).
+     * invokes. Failures (flow-exception) are ALWAYS recorded. An "Event" step has no switch and
+     * never leaves a step row: its log-message IS its event (a stored `log_event` is ignored).
+     * Triggers have no switch: theirs follows the run (dropped only in a QUIET nested run).
      *
      * @param array<string, mixed> $step
      */
@@ -478,6 +478,9 @@ class FlowDebugExecutor
         // An inner flow's container opens its run like a subflow's trigger (no switch of its own).
         if (\in_array($step['type'] ?? null, OntologyFlow::TRIGGER_STEP_TYPES, true) || ($step['type'] ?? null) === 'inner_flow') {
             return !$quietRun;
+        }
+        if (($step['type'] ?? null) === 'event') {
+            return false;
         }
 
         return self::configLogsEvents($step['config'] ?? null);

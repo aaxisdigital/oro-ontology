@@ -1055,6 +1055,15 @@ describe('OntologyFlowEditorComponent — Log event switch', () => {
         expect(configOf(editor, 'mail')).toBeNull();
     });
 
+    it('is not offered on an Event step, and a stored log_event is dropped on confirm', async () => {
+        const editor = await open(st('ev', 'event', 'say', 300, 0, {value: 'hi', value_dwl: false, log_event: false}));
+
+        expect(logSwitch()).toHaveLength(0);
+        expect($('.aaxis-flow-editor__settings-actions').children()).toHaveLength(1);
+        confirmSettings();
+        expect(configOf(editor, 'say')).toEqual({value: 'hi', value_dwl: false});
+    });
+
     it('is not offered on triggers, whose buttons stay on the right', async () => {
         createEditor({flow: flowRecord(1, 'F', [st('t', 'cron', 'tick', 0, 0, {enabled: true})])});
         await flush();

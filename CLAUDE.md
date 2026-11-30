@@ -1655,6 +1655,8 @@ emits flow-exception itself on rejected batches/crashes since no executor wraps 
 recognised BY SHAPE — the whole payload being `{errors: [strings]}`). REMOVED: the
 OntologyDataEvent entity, OntologyDataEventRecorder and the data_events table.
 **"Log event" switch** (2026-11-18, quieter logs on stable flows). Every NON-TRIGGER settings popup
+EXCEPT Event's (2026-11-30: its log-message IS the event, so `logsEvents()` never writes a `step`
+row for it and its merge drops a stored `log_event`)
 has the switch on the LEFT of its actions row; the row has a full-width divider above it
 (`__settings-actions` border-top) and Cancel/Confirm sit in `__settings-buttons`
 (margin-left: auto, so trigger popups keep them right without the switch). Config `log_event:
