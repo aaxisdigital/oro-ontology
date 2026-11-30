@@ -1349,7 +1349,20 @@ pointer position over the canvas (`lastCanvasPoint`, tracked by pointermove on t
 else the visible top-left. `ownsClipboardEvent()` leaves the browser's own copy/paste to text
 fields (target or focus in input/textarea/select/contenteditable) and to open popups (settings
 panel, `.aaxis-dialog`, `.aaxis-rfm`). Known limit: Safari may fire no `copy` without a page
-selection. Pasted elements:
+selection.
+**UNDO / REDO** (2026-11-30): Ctrl/⌘+Z / Ctrl/⌘+Shift+Z or Ctrl+Y (document `keydown`, same
+`.aaxisFlowClipboard` namespace and `ownsEditorShortcut()` gate as copy/paste — renamed from
+ownsClipboardEvent; also ignored mid-gesture and while a debug session is open, since a rebuild
+would end it). History = `UndoHistory {undo, redo, current}` of `UndoEntry` (deep-copied design +
+its JSON `key` + red marks: invalidNames, server fieldProblems), capped by `UNDO_LIMIT` (100), one
+per TAB (`EditorTab.history`, stashed/restored with the tab). Recorded from `syncDirty()` — every
+mutation path ends there — via `queueUndoCapture()`, a MICROTASK, so one user action that calls
+syncDirty several times (a splice: add + shift + rewire) is ONE step; `captureUndo()` pushes the
+previous state only when the design JSON changed (otherwise it refreshes the marks). Applying a
+state = resetCanvas + restoreFromDesign + applyInvalidStepNames, keeping scroll and the
+breakpoints of steps that still exist; dirty state follows from the snapshot as usual. A new
+mutation path that skips syncDirty is invisible to undo (and to Save) — always end in syncDirty.
+Pasted elements:
 - land with their top-left at the click (or keyboard paste) point, get fresh ids and their inner
   links remapped, and end up SELECTED;
 - keep their names while free; a taken name becomes `name (copy)`, then `(copy 2)`, … trimmed to

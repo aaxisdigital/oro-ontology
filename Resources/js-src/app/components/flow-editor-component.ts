@@ -474,7 +474,28 @@ interface EditorTab {
     fieldProblems?: Record<string, Record<string, string>>;
     /** The canvas's debug breakpoints, stashed with the tab (undefined = the stored ones). */
     breakpoints?: string[];
+    /** The tab's undo/redo history, stashed with it (undefined = none yet). */
+    history?: UndoHistory;
 }
+
+/** One undoable canvas state: a deep copy of the design plus the red marks that go with it. */
+interface UndoEntry {
+    design: any;
+    /** The design's JSON — how a change is detected. */
+    key: string;
+    invalidNames: string[];
+    fieldProblems: Record<string, Record<string, string>>;
+}
+
+/** A canvas's undo/redo stacks; `current` is the state on screen (null until first recorded). */
+interface UndoHistory {
+    undo: UndoEntry[];
+    redo: UndoEntry[];
+    current: UndoEntry | null;
+}
+
+/** How many states Ctrl/⌘+Z can walk back, per tab. */
+const UNDO_LIMIT = 100;
 
 /** Bump when the persisted design shape changes — older designs then load as "corrupted". */
 const DESIGN_VERSION = 2;
@@ -803,6 +824,10 @@ class OntologyFlowEditorComponent extends BaseComponent {
     private menuEl!: HTMLElement | null;
     private redrawScheduled!: boolean;
     private savedState!: string;
+    /** The ACTIVE canvas's undo/redo history (each tab stashes its own). */
+    private history!: UndoHistory;
+    /** A change is waiting for its history capture (one per task, so one per user action). */
+    private undoCaptureQueued!: boolean;
 
     private panelDrag!: {pointerId: number; dx: number; dy: number} | null;
     private tabs!: EditorTab[];
@@ -922,6 +947,8 @@ class OntologyFlowEditorComponent extends BaseComponent {
         this.menuEl = null;
         this.redrawScheduled = false;
         this.savedState = '';
+        this.history = {undo: [], redo: [], current: null};
+        this.undoCaptureQueued = false;
         this.panelDrag = null;
         this.ghostDrag = null;
         this.stepDrag = null;
@@ -1232,7 +1259,7 @@ class OntologyFlowEditorComponent extends BaseComponent {
         $(document).on('copy.aaxisFlowClipboard', (e: any) => {
             const event = (e.originalEvent || e) as ClipboardEvent;
             const steps = this.copyableSelection();
-            if (!steps.length || !event.clipboardData || !this.ownsClipboardEvent(event)
+            if (!steps.length || !event.clipboardData || !this.ownsEditorShortcut(event)
                 || (window.getSelection()?.toString() || '') !== '') {
                 return;
             }
@@ -1240,9 +1267,23 @@ class OntologyFlowEditorComponent extends BaseComponent {
             event.preventDefault();
             messenger.notificationFlashMessage('success', __('aaxis.ontology.flow_editor.copy_done', {count: steps.length}));
         });
+        // Ctrl/⌘+Z undoes the last canvas change, Ctrl/⌘+Shift+Z (or Ctrl+Y) redoes it. Text
+        // fields keep the browser's own undo; nothing happens mid-gesture or while debugging
+        // (rebuilding the canvas would end the session).
+        $(document).on('keydown.aaxisFlowClipboard', (e: any) => {
+            const event = (e.originalEvent || e) as KeyboardEvent;
+            const direction = this.historyShortcut(event);
+            if (direction === null) {
+                return;
+            }
+            event.preventDefault();
+            if (!this.debugSession && !this.stepDrag && !this.ghostDrag && !this.linkDrag && !this.marqueeDrag) {
+                this.stepHistory(direction);
+            }
+        });
         $(document).on('paste.aaxisFlowClipboard', (e: any) => {
             const event = (e.originalEvent || e) as ClipboardEvent;
-            if (!event.clipboardData || !this.ownsClipboardEvent(event)) {
+            if (!event.clipboardData || !this.ownsEditorShortcut(event)) {
                 return;
             }
             event.preventDefault();
@@ -2550,6 +2591,113 @@ class OntologyFlowEditorComponent extends BaseComponent {
         this.syncDebugButtons();
         this.syncFlowNameDisplay();
         this.syncTabActions();
+        this.queueUndoCapture();
+    }
+
+    // --- Undo / redo (Ctrl/⌘+Z, Ctrl/⌘+Shift+Z or Ctrl+Y) --------------------------------
+
+    /**
+     * Every mutation path ends in syncDirty, so that is where history is recorded — but one user
+     * action may call it several times (a splice adds a step, shifts others, rewires), so the
+     * capture runs once, after the current task: one action = one undo step.
+     */
+    private queueUndoCapture(): void {
+        if (this.undoCaptureQueued) {
+            return;
+        }
+        this.undoCaptureQueued = true;
+        queueMicrotask(() => this.captureUndo());
+    }
+
+    /** The live canvas as a history state (deep-copied: later edits never reach a stored one). */
+    private undoEntry(): UndoEntry {
+        const key = JSON.stringify(this.currentDesign());
+        return {
+            design: JSON.parse(key),
+            key,
+            invalidNames: this.steps.filter(s => s.invalid === true).map(s => s.name),
+            fieldProblems: this.serverFieldProblems()
+        };
+    }
+
+    /**
+     * Records the canvas as the current state. A CHANGED design pushes the previous state onto
+     * the undo stack and drops the redo stack; an unchanged one only refreshes the marks (a save
+     * answer may repaint them).
+     */
+    private captureUndo(): void {
+        this.undoCaptureQueued = false;
+        if (this.disposed || !this.history) {
+            return;
+        }
+        const entry = this.undoEntry();
+        const current = this.history.current;
+        if (current !== null && current.key !== entry.key) {
+            this.history.undo.push(current);
+            if (this.history.undo.length > UNDO_LIMIT) {
+                this.history.undo.shift();
+            }
+            this.history.redo = [];
+        }
+        this.history.current = entry;
+    }
+
+    /**
+     * Ctrl/⌘+Z (`undo`) / Ctrl/⌘+Shift+Z or Ctrl+Y (`redo`): swaps the canvas for the previous /
+     * next recorded state. False when there is none.
+     */
+    private stepHistory(direction: 'undo' | 'redo'): boolean {
+        if (this.undoCaptureQueued) {
+            this.captureUndo(); // a change still waiting for its capture is part of the history
+        }
+        const from = direction === 'undo' ? this.history.undo : this.history.redo;
+        const to = direction === 'undo' ? this.history.redo : this.history.undo;
+        const target = from.pop();
+        if (!target) {
+            return false;
+        }
+        const now = this.history.current ?? this.undoEntry();
+        if (!this.applyUndoEntry(target, now)) {
+            return false;
+        }
+        to.push(now);
+        return true;
+    }
+
+    /**
+     * Rebuilds the canvas from a history state — design, red marks — keeping what is not flow
+     * state: the scroll position and the breakpoints of steps that still exist. A state that does
+     * not restore (should not happen: every one came from currentDesign) puts `fallback` back.
+     */
+    private applyUndoEntry(entry: UndoEntry, fallback: UndoEntry): boolean {
+        const viewport = this.canvasViewport();
+        const scroll = {left: viewport.scrollLeft, top: viewport.scrollTop};
+        const breakpoints = [...this.breakpoints];
+        this.resetCanvas();
+        let applied = entry;
+        if (!this.restoreFromDesign(JSON.parse(entry.key))) {
+            this.restoreFromDesign(JSON.parse(fallback.key));
+            applied = fallback;
+        }
+        this.applyInvalidStepNames(applied.invalidNames, applied.fieldProblems);
+        this.restoreBreakpoints(breakpoints);
+        viewport.scrollLeft = scroll.left;
+        viewport.scrollTop = scroll.top;
+        // What the canvas holds now: the capture queued by the rebuild finds nothing changed.
+        this.history.current = this.undoEntry();
+        this.syncDirty();
+        return applied === entry;
+    }
+
+    /** The undo/redo shortcut of a keydown, or null when it is none (or not the editor's). */
+    private historyShortcut(event: KeyboardEvent): 'undo' | 'redo' | null {
+        const key = (event.key || '').toLowerCase();
+        if (!(event.metaKey || event.ctrlKey) || event.altKey || (key !== 'z' && key !== 'y')
+            || !this.ownsEditorShortcut(event)
+        ) {
+            return null;
+        }
+        return key === 'y' || event.shiftKey ? 'redo' : 'undo';
     }
 
     /** The ACTIVE tab mirrors the live canvas (title = trigger name, dirty dot) — re-rendered
@@ -2812,6 +2960,7 @@ class OntologyFlowEditorComponent extends BaseComponent {
         tab.invalidNames = this.steps.filter(s => s.invalid === true).map(s => s.name);
         tab.fieldProblems = this.serverFieldProblems();
         tab.breakpoints = [...this.breakpoints];
+        tab.history = this.history;
     }
 
     /** Clears the canvas completely (steps, links, marks, session) for the next tab's content. */
@@ -2839,6 +2988,8 @@ class OntologyFlowEditorComponent extends BaseComponent {
     }
 
     private loadTab(tab: EditorTab): void {
+        // The tab's own history: its current state is what restores below, so nothing is pushed.
+        this.history = tab.history ?? {undo: [], redo: [], current: null};
         this.resetCanvas();
         this.flow = tab.flow;
         if (tab.design !== null) {
@@ -6618,11 +6769,11 @@ class OntologyFlowEditorComponent extends BaseComponent {
     }
 
     /**
-     * Whether a document copy/paste is the EDITOR's to handle: the page shows this editor, focus is
-     * not in a text field (those keep their own clipboard), and no popup (step settings, a
-     * dialog, a form modal, an open menu) is in front of the canvas.
+     * Whether a document copy/paste or undo/redo key is the EDITOR's to handle: the page shows
+     * this editor, focus is not in a text field (those keep their own clipboard and undo), and no
+     * popup (step settings, a dialog, a form modal, an open menu) is in front of the canvas.
      */
-    private ownsClipboardEvent(event: ClipboardEvent): boolean {
+    private ownsEditorShortcut(event: Event): boolean {
         const target = event.target as Element | null;
         const active = document.activeElement;
         const editable = (el: Element | null): boolean => el !== null
