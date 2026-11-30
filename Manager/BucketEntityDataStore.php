@@ -49,6 +49,12 @@ class BucketEntityDataStore
         return $this->client->isEnabled();
     }
 
+    /** Whether a bucket connection is configured, toggle or not ("Always Bucket" entities). */
+    public function isConfigured(): bool
+    {
+        return $this->client->isConfigured();
+    }
+
     /**
      * The latest envelope of one record, or null when it does not exist.
      *

@@ -83,15 +83,10 @@ class EntityPayloadReader
         );
     }
 
-    /**
-     * Whether this EXTERNAL entity's records live on the config bucket: toggle on + configured,
-     * and the entity does not FORCE DB storage (the per-entity opt-out for hot entities).
-     */
+    /** Whether this entity's records live on the bucket ({@see EntityStorage}). */
     public function bucketBacked(OntologyEntity $entity): bool
     {
-        return ($entity->getSystem()?->isExternal() ?? false)
-            && !$entity->isForceDbStorage()
-            && $this->store->isEnabled();
+        return EntityStorage::bucketBacked($entity, $this->store);
     }
 
     /** An entity of an internal (OroCommerce) system: its name is an Oro entity class. */

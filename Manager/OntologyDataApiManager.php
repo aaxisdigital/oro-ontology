@@ -40,17 +40,14 @@ class OntologyDataApiManager
     }
 
     /**
-     * Whether this entity's records live on the BUCKET: an external-system entity while
-     * "Use Bucket for Entity Data" is on (with a usable bucket connection). Internal entities
-     * always read/write the Oro tables; with the toggle off the aaxis_ontology_data tables serve
-     * as before. Existing DB rows are NOT migrated when the toggle flips — the backends are
-     * independent stores.
+     * Whether this entity's records live on the BUCKET ({@see EntityStorage}: an external-system
+     * entity, per its storage mode). Internal entities always read/write the Oro tables. Existing
+     * rows are NOT migrated when the toggle or a mode changes — the backends are independent
+     * stores.
      */
     private function isBucketBacked(OntologyEntity $entity): bool
     {
-        return !$this->isInternal($entity)
-            && !$entity->isForceDbStorage()
-            && $this->bucketStore->isEnabled();
+        return EntityStorage::bucketBacked($entity, $this->bucketStore);
     }
 
     /**

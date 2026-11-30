@@ -20,7 +20,7 @@ class OntologyEntityTest extends TestCase
         self::assertNull($entity->getSystem());
         self::assertNull($entity->getUniqueAttribute());
         self::assertTrue($entity->isEnabled());
-        self::assertFalse($entity->isForceDbStorage());
+        self::assertSame(OntologyEntity::STORAGE_DEFAULT, $entity->getStorageMode());
         self::assertCount(0, $entity->getAttributes());
         self::assertSame('', (string) $entity);
     }
@@ -30,14 +30,14 @@ class OntologyEntityTest extends TestCase
         $system = (new OntologySystem())->setName('ERP');
         $entity = new OntologyEntity();
 
-        $result = $entity->setName('Order')->setSystem($system)->setUniqueAttribute('id')->setEnabled(false)->setForceDbStorage(true);
+        $result = $entity->setName('Order')->setSystem($system)->setUniqueAttribute('id')->setEnabled(false)->setStorageMode(OntologyEntity::STORAGE_DB);
 
         self::assertSame($entity, $result);
         self::assertSame('Order', $entity->getName());
         self::assertSame($system, $entity->getSystem());
         self::assertSame('id', $entity->getUniqueAttribute());
         self::assertFalse($entity->isEnabled());
-        self::assertTrue($entity->isForceDbStorage());
+        self::assertSame(OntologyEntity::STORAGE_DB, $entity->getStorageMode());
         self::assertSame('Order', (string) $entity);
     }
 

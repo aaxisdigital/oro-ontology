@@ -131,8 +131,9 @@ class EntityRecordEraser
     private function eraseAll(OntologyEntity $entity): int
     {
         $bucketDeleted = 0;
-        if (($entity->getSystem()?->isExternal() ?? false) && $this->bucket->isEnabled()) {
-            // Even for force-db entities: stale objects written before the flag flipped go too.
+        if (($entity->getSystem()?->isExternal() ?? false)
+            && ($this->bucket->isEnabled() || EntityStorage::bucketBacked($entity, $this->bucket))) {
+            // Even for "Always DB" entities: stale objects written before the mode changed go too.
             $bucketDeleted = $this->bucket->purgeEntity($entity);
         }
         $params = ['entity' => (int) $entity->getId()];
@@ -182,9 +183,7 @@ class EntityRecordEraser
 
     private function bucketBacked(OntologyEntity $entity): bool
     {
-        return ($entity->getSystem()?->isExternal() ?? false)
-            && !$entity->isForceDbStorage()
-            && $this->bucket->isEnabled();
+        return EntityStorage::bucketBacked($entity, $this->bucket);
     }
 
     private function assertErasable(OntologyEntity $entity): void

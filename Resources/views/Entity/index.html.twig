@@ -10,7 +10,8 @@
                  canCreate: is_granted('aaxis_ontology_entity_create'),
                  canUpdate: is_granted('aaxis_ontology_entity_update'),
                  canDelete: is_granted('aaxis_ontology_entity_delete'),
-                 systemCreateUrl: is_granted('aaxis_ontology_system_create') ? path('aaxis_ontology_systems', {add: 1}) : null
+                 systemCreateUrl: is_granted('aaxis_ontology_system_create') ? path('aaxis_ontology_systems', {add: 1}) : null,
+                 bucketForEntityData: oro_config_value('aaxis_ontology.use_bucket_for_entity_data') ? true : false
              }|json_encode }}">
 
             <div class="container-fluid page-title">

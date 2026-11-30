@@ -24,6 +24,12 @@ use Oro\Bundle\EntityConfigBundle\Metadata\Attribute\Config;
 )]
 class OntologyEntity
 {
+    /** Storage modes ({@see $storageMode}). */
+    public const string STORAGE_DEFAULT = 'default';
+    public const string STORAGE_DB = 'db';
+    public const string STORAGE_BUCKET = 'bucket';
+    public const array STORAGE_MODES = [self::STORAGE_DEFAULT, self::STORAGE_DB, self::STORAGE_BUCKET];
+
     #[ORM\Id]
     #[ORM\Column(name: 'id', type: Types::INTEGER)]
     #[ORM\GeneratedValue(strategy: 'AUTO')]
@@ -47,12 +53,15 @@ class OntologyEntity
     private bool $enabled = true;
 
     /**
-     * Keep this entity's records in the DATABASE even while the global "Use Bucket for Entity
-     * Data" toggle is on — the per-entity escape hatch for hot entities where the bucket's
-     * LIST+GET-per-record reads are too slow.
+     * Where an EXTERNAL entity's records live ({@see \Aaxis\Bundle\OntologyBundle\Manager\EntityStorage}):
+     * {@see STORAGE_DEFAULT} follows the project's "Use Bucket for Entity Data" toggle,
+     * {@see STORAGE_DB} keeps them in the database even while it is on (hot entities, where the
+     * bucket's LIST+GET-per-record reads are too slow), {@see STORAGE_BUCKET} keeps them on the
+     * bucket even while it is off (needs a configured bucket connection). Replaced the
+     * force_db_storage flag in v1_19 (true → db).
      */
-    #[ORM\Column(name: 'force_db_storage', type: Types::BOOLEAN, options: ['default' => false])]
-    private bool $forceDbStorage = false;
+    #[ORM\Column(name: 'storage_mode', type: Types::STRING, length: 16, options: ['default' => self::STORAGE_DEFAULT])]
+    private string $storageMode = self::STORAGE_DEFAULT;
 
     /**
      * @var Collection<int, OntologyEntityAttribute>
@@ -117,14 +126,18 @@ class OntologyEntity
         return $this->enabled;
     }
 
-    public function isForceDbStorage(): bool
+    public function getStorageMode(): string
     {
-        return $this->forceDbStorage;
+        return $this->storageMode;
     }
 
-    public function setForceDbStorage(bool $forceDbStorage): self
+    /** @throws \InvalidArgumentException for a value outside {@see STORAGE_MODES} */
+    public function setStorageMode(string $storageMode): self
     {
-        $this->forceDbStorage = $forceDbStorage;
+        if (!\in_array($storageMode, self::STORAGE_MODES, true)) {
+            throw new \InvalidArgumentException(sprintf('Unknown storage mode "%s".', $storageMode));
+        }
+        $this->storageMode = $storageMode;
 
         return $this;
     }

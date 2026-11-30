@@ -40,7 +40,7 @@ class EntityRecordEraserTest extends TestCase
 
     private static function entity(bool $external = true, bool $forceDb = false): OntologyEntity
     {
-        $entity = (new OntologyEntity())->setName('Order')->setForceDbStorage($forceDb)
+        $entity = (new OntologyEntity())->setName('Order')->setStorageMode($forceDb ? OntologyEntity::STORAGE_DB : OntologyEntity::STORAGE_DEFAULT)
             ->setSystem((new OntologySystem())->setName('ERP')->setExternal($external));
         (new \ReflectionProperty(OntologyEntity::class, 'id'))->setValue($entity, 7);
 
@@ -160,6 +160,17 @@ class EntityRecordEraserTest extends TestCase
         $this->connection->method('executeStatement')->willReturn(3);
 
         self::assertSame(3, $this->eraser->erase(self::entity(), null));
+    }
+
+    public function testErasingAllOfAnAlwaysBucketEntityClearsTheBucketWhileTheToggleIsOff(): void
+    {
+        $entity = self::entity()->setStorageMode(OntologyEntity::STORAGE_BUCKET);
+        $this->bucket->method('isEnabled')->willReturn(false);
+        $this->bucket->method('isConfigured')->willReturn(true);
+        $this->bucket->expects(self::once())->method('purgeEntity')->with($entity)->willReturn(4);
+        $this->connection->method('executeStatement')->willReturn(0);
+
+        self::assertSame(4, $this->eraser->erase($entity, null));
     }
 
     public function testAForcedDbEntityIsFilteredOnTheTableEvenWithTheBucketOn(): void

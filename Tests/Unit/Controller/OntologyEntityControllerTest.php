@@ -83,7 +83,7 @@ class OntologyEntityControllerTest extends TestCase
     private static function entity(int $id, string $name, ?OntologySystem $system, array $attributes = [], bool $forceDb = false): OntologyEntity
     {
         $entity = self::withId(
-            (new OntologyEntity())->setName($name)->setSystem($system)->setUniqueAttribute('id')->setForceDbStorage($forceDb),
+            (new OntologyEntity())->setName($name)->setSystem($system)->setUniqueAttribute('id')->setStorageMode($forceDb ? OntologyEntity::STORAGE_DB : OntologyEntity::STORAGE_DEFAULT),
             $id
         );
         foreach ($attributes as $attributeName => $spec) {
@@ -144,7 +144,7 @@ class OntologyEntityControllerTest extends TestCase
         [$o, $p, $g] = $body['entities'];
         self::assertSame(
             [
-                'id' => 10, 'name' => 'Order', 'displayName' => 'Order', 'uniqueAttribute' => 'id', 'enabled' => true, 'forceDbStorage' => false,
+                'id' => 10, 'name' => 'Order', 'displayName' => 'Order', 'uniqueAttribute' => 'id', 'enabled' => true, 'storageMode' => 'default',
                 'systemId' => 1, 'systemName' => 'ERP', 'attributeCount' => 3,
                 'attributes' => [
                     ['name' => 'id', 'datatype' => 'text', 'required' => true],
@@ -281,7 +281,7 @@ class OntologyEntityControllerTest extends TestCase
             'systemId' => '1',
             'uniqueAttribute' => ' orderId ',
             'enabled' => false,
-            'forceDbStorage' => true,
+            'storageMode' => 'db',
             'attributes' => [
                 ['name' => 'orderId', 'datatype' => 'text'],
                 ['name' => ' qty ', 'datatype' => 'number', 'required' => true],
@@ -293,7 +293,7 @@ class OntologyEntityControllerTest extends TestCase
 
         self::assertSame(200, $response->getStatusCode());
         $entity = ControllerKit::decode($response)['entity'];
-        self::assertSame(['Order', 'orderId', false, true, 1], [$entity['name'], $entity['uniqueAttribute'], $entity['enabled'], $entity['forceDbStorage'], $entity['systemId']]);
+        self::assertSame(['Order', 'orderId', false, 'db', 1], [$entity['name'], $entity['uniqueAttribute'], $entity['enabled'], $entity['storageMode'], $entity['systemId']]);
         self::assertSame([
             ['name' => 'orderId', 'datatype' => 'text', 'required' => true],
             ['name' => 'qty', 'datatype' => 'number', 'required' => true],
@@ -315,7 +315,7 @@ class OntologyEntityControllerTest extends TestCase
         $attributes = ControllerKit::decode($response)['entity']['attributes'];
         self::assertSame(['fresh'], array_column($attributes, 'name'));
         self::assertTrue(ControllerKit::decode($response)['entity']['enabled'], 'enabled defaults to true');
-        self::assertFalse(ControllerKit::decode($response)['entity']['forceDbStorage']);
+        self::assertSame('default', ControllerKit::decode($response)['entity']['storageMode']);
     }
 
     /**
@@ -351,6 +351,58 @@ class OntologyEntityControllerTest extends TestCase
             'dotted unique attribute' => [['uniqueAttribute' => 'a.b'] + $ok, 422, 'aaxis.ontology.entity_manager.unique_attribute_no_dots'],
             'name taken in that system' => [$ok, 422, 'aaxis.ontology.entity_manager.name_unique'],
         ];
+    }
+
+    /**
+     * @dataProvider rejectedStorageModeProvider
+     */
+    public function testStorageModeRejections(mixed $mode, string $message): void
+    {
+        $this->serveLookups(self::system(1, 'ERP'));
+
+        $response = $this->controller->apiCreateAction(self::post(['name' => 'Order', 'systemId' => 1, 'uniqueAttribute' => 'id', 'storageMode' => $mode]));
+
+        self::assertSame(422, $response->getStatusCode());
+        self::assertSame(['success' => false, 'message' => $message], ControllerKit::decode($response));
+        self::assertSame([], $this->kit->orm->persisted);
+    }
+
+    /**
+     * @return array<string, array{mixed, string}>
+     */
+    public static function rejectedStorageModeProvider(): array
+    {
+        return [
+            'unknown' => ['cloud', 'aaxis.ontology.entity_manager.storage_mode_invalid'],
+            'not a string' => [true, 'aaxis.ontology.entity_manager.storage_mode_invalid'],
+            'always bucket while the bucket is off' => ['bucket', 'aaxis.ontology.entity_manager.storage_mode_bucket_unavailable'],
+        ];
+    }
+
+    public function testAlwaysBucketCanBeChosenWhileTheBucketIsOn(): void
+    {
+        $store = $this->createMock(BucketEntityDataStore::class);
+        $store->method('isEnabled')->willReturn(true);
+        $this->kit->set(BucketEntityDataStore::class, $store);
+        $erp = self::system(1, 'ERP');
+        $this->serveLookups($erp);
+
+        $response = $this->controller->apiCreateAction(self::post(['name' => 'Order', 'systemId' => 1, 'uniqueAttribute' => 'id', 'storageMode' => 'bucket']));
+
+        self::assertSame('bucket', ControllerKit::decode($response)['entity']['storageMode']);
+    }
+
+    public function testAnAlwaysBucketEntityKeepsItsModeAfterTheBucketIsTurnedOff(): void
+    {
+        $erp = self::system(1, 'ERP');
+        $entity = self::entity(10, 'Order', $erp);
+        $entity->setStorageMode(OntologyEntity::STORAGE_BUCKET);
+        $this->serveLookups($erp, $entity);
+
+        $response = $this->controller->apiUpdateAction($entity, self::post(['name' => 'Order', 'systemId' => 1, 'uniqueAttribute' => 'id', 'storageMode' => 'bucket'], 'PUT'));
+
+        self::assertSame(200, $response->getStatusCode());
+        self::assertSame('bucket', ControllerKit::decode($response)['entity']['storageMode']);
     }
 
     public function testRenamingAnEntityToItsOwnNameIsNotADuplicate(): void

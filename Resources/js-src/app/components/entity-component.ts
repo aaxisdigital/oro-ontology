@@ -17,7 +17,12 @@ interface OntologyEntityOptions {
     canDelete: boolean;
     /** The Systems page opening its create form — offered as "Add new system…" (null = not allowed). */
     systemCreateUrl?: string | null;
+    /** The project's "Use Bucket for Entity Data" toggle: only then is "Always Bucket" offered. */
+    bucketForEntityData?: boolean;
 }
+
+/** Where an entity's records are kept (`OntologyEntity::STORAGE_MODES`). */
+type StorageMode = 'default' | 'db' | 'bucket';
 
 /** A system as the entity list ships it. */
 interface SystemOption {
@@ -38,7 +43,7 @@ interface EntityRecord {
     displayName: string;
     uniqueAttribute: string | null;
     enabled: boolean;
-    forceDbStorage: boolean;
+    storageMode: StorageMode;
     systemId: number | null;
     systemName: string | null;
     attributeCount: number;
@@ -285,10 +290,10 @@ class OntologyEntityComponent extends BaseComponent {
             ? {
                 name: entity.name, systemId: String(entity.systemId ?? ''),
                 uniqueAttribute: entity.uniqueAttribute ?? '', enabled: entity.enabled,
-                forceDbStorage: !!entity.forceDbStorage,
+                storageMode: entity.storageMode || 'default',
                 attributes: entity.attributes
             }
-            : {enabled: true, forceDbStorage: false, attributes: []};
+            : {enabled: true, storageMode: 'default', attributes: []};
 
         // Editing an internal-system entity: preload the OroCommerce entity list and this entity's
         // fields so the comboboxes render populated, then open.
@@ -315,6 +320,22 @@ class OntologyEntityComponent extends BaseComponent {
             onSubmit: vals => this.save(entity, vals)
         });
         modal.open();
+    }
+
+    /**
+     * The Storage dropdown: Use Default (the project setting) and Always DB; Always Bucket only
+     * while the project keeps entity data on the bucket — or when this entity already has it, so
+     * its value still shows (and is kept) after the setting was turned off.
+     */
+    private storageOptions(current: string): SelectOption[] {
+        const options: SelectOption[] = [
+            {value: 'default', label: __('aaxis.ontology.entity.storage_mode.default')},
+            {value: 'db', label: __('aaxis.ontology.entity.storage_mode.db')}
+        ];
+        if (this.opts.bucketForEntityData || current === 'bucket') {
+            options.push({value: 'bucket', label: __('aaxis.ontology.entity.storage_mode.bucket')});
+        }
+        return options;
     }
 
     /**
@@ -345,10 +366,10 @@ class OntologyEntityComponent extends BaseComponent {
             }
             : {key: 'name', label: __('aaxis.ontology.entity_attribute.name.label'), type: 'text', required: true};
 
-        // Row 1: System | Name (50/50). Row 2: Unique attribute | Enabled | Force DB storage
-        // (50/15/35 — the force switch's hint reads to its right, and the switches center on the
-        // input's line). Then the attributes, whose ROWS alone scroll (`fill`): everything above,
-        // the "Attributes" title and the Add attribute button stay in view.
+        // Row 1: System | Name (50/50). Row 2: Unique attribute | Enabled | Storage (50/15/35 —
+        // the switch centers on the inputs' line). Then the attributes, whose ROWS alone scroll
+        // (`fill`): everything above, the "Attributes" title and the Add attribute button stay in
+        // view. Storage is disabled for internal systems: their records are the Oro tables.
         return [
             {
                 // A type-to-filter picker (like the flow editor's connector picker): "Add new
@@ -371,8 +392,9 @@ class OntologyEntityComponent extends BaseComponent {
             },
             {key: 'enabled', label: __('aaxis.ontology.entity.enabled.label'), type: 'boolean', row: 'settings', width: '15%'},
             {
-                key: 'forceDbStorage', label: __('aaxis.ontology.entity.force_db_storage.label'), type: 'boolean',
-                hint: __('aaxis.ontology.entity.force_db_storage.hint'), row: 'settings', width: '35%'
+                key: 'storageMode', label: __('aaxis.ontology.entity.storage_mode.label'), type: 'select',
+                options: this.storageOptions(String(values.storageMode ?? 'default')), disabled: internal,
+                hint: __('aaxis.ontology.entity.storage_mode.hint'), row: 'settings', width: '35%'
             },
             {
                 key: 'attributes',
@@ -510,7 +532,7 @@ class OntologyEntityComponent extends BaseComponent {
             systemId: values.systemId ? Number(values.systemId) : null,
             uniqueAttribute: values.uniqueAttribute,
             enabled: !!values.enabled,
-            forceDbStorage: !!values.forceDbStorage,
+            storageMode: values.storageMode || 'default',
             attributes: (values.attributes || []).map((a: any) => ({
                 name: a.name,
                 datatype: a.datatype || 'undefined',

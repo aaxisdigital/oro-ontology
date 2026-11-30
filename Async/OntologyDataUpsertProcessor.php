@@ -8,6 +8,7 @@ use Aaxis\Bundle\OntologyBundle\Async\Topic\OntologyDataUpsertTopic;
 use Aaxis\Bundle\OntologyBundle\Entity\OntologyEntity;
 use Aaxis\Bundle\OntologyBundle\Entity\OntologyFlow;
 use Aaxis\Bundle\OntologyBundle\Manager\BucketEntityDataStore;
+use Aaxis\Bundle\OntologyBundle\Manager\EntityStorage;
 use Aaxis\Bundle\OntologyBundle\Manager\OntologyDataApiManager;
 use Aaxis\Bundle\OntologyBundle\Manager\OntologyFlowEventEmitter;
 use Doctrine\DBAL\Connection;
@@ -99,8 +100,7 @@ class OntologyDataUpsertProcessor implements MessageProcessorInterface, TopicSub
      */
     private function upsert(array $body, ?OntologyEntity $entity): array
     {
-        if ($entity !== null && $entity->getSystem()?->isExternal()
-            && !$entity->isForceDbStorage() && $this->bucketStore->isEnabled()) {
+        if ($entity !== null && EntityStorage::bucketBacked($entity, $this->bucketStore)) {
             return $this->bucketUpsert($body, $entity);
         }
 

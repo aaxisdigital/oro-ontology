@@ -43,7 +43,7 @@ const DATATYPES = [{value: 'text', label: 'Text'}, {value: 'number', label: 'Num
 
 function entity(overrides: Record<string, unknown> = {}): any {
     return {
-        id: 10, name: 'Order', displayName: 'Orders', uniqueAttribute: 'id', enabled: true, forceDbStorage: false,
+        id: 10, name: 'Order', displayName: 'Orders', uniqueAttribute: 'id', enabled: true, storageMode: 'default',
         systemId: 1, systemName: 'ERP', attributeCount: 2,
         attributes: [{name: 'id', datatype: 'number', required: true}, {name: 'total', datatype: 'number', required: false}],
         recordCount: 7, flowCount: 0, ...overrides
@@ -390,7 +390,7 @@ describe('OntologyEntityComponent', () => {
                 title: 'aaxis.ontology.entity_manager.create_title',
                 subtitle: 'aaxis.ontology.entity_manager.create_subtitle',
                 width: '840px',
-                values: {enabled: true, forceDbStorage: false, attributes: []}
+                values: {enabled: true, storageMode: 'default', attributes: []}
             });
             expect(modal.field('systemId').options).toEqual([{value: '1', label: 'ERP'}, {value: '2', label: 'OroCommerce'}]);
             expect(modal.field('name').type).toBe('text');
@@ -484,23 +484,52 @@ describe('OntologyEntityComponent', () => {
 
             expect(modal.options.fields.map((f: any) => [f.key, f.row ?? null, f.width ?? null])).toEqual([
                 ['systemId', 'identity', '50%'], ['name', 'identity', '50%'],
-                ['uniqueAttribute', 'settings', '50%'], ['enabled', 'settings', '15%'], ['forceDbStorage', 'settings', '35%'],
+                ['uniqueAttribute', 'settings', '50%'], ['enabled', 'settings', '15%'], ['storageMode', 'settings', '35%'],
                 ['attributes', null, null]
             ]);
-            expect(modal.field('forceDbStorage').hint).toBe('aaxis.ontology.entity.force_db_storage.hint');
+            expect(modal.field('storageMode').hint).toBe('aaxis.ontology.entity.storage_mode.hint');
             // Only the attribute rows scroll; the fields, the title and the add button stay in view.
             expect(modal.field('attributes').fill).toBe(true);
+        });
+
+        it('offers Use Default and Always DB, and Always Bucket only while the bucket keeps entity data', async () => {
+            const KEY = (k: string): string => `aaxis.ontology.entity.storage_mode.${k}`;
+            const {modal} = await openForm(null);
+            expect(modal.field('storageMode')).toMatchObject({type: 'select', disabled: false});
+            expect(modal.field('storageMode').options).toEqual([
+                {value: 'default', label: KEY('default')}, {value: 'db', label: KEY('db')}
+            ]);
+
+            FakeRecordForm.instances.length = 0;
+            const on = await openForm(null, {}, {bucketForEntityData: true});
+            expect(on.modal.field('storageMode').options.map((o: any) => o.value)).toEqual(['default', 'db', 'bucket']);
         });
 
     });
 
     describe('edit form', () => {
+        it('keeps showing Always Bucket for an entity that has it after the bucket was turned off', async () => {
+            const {modal} = await openForm(entity({storageMode: 'bucket'}));
+
+            expect(modal.options.values.storageMode).toBe('bucket');
+            expect(modal.field('storageMode').options.map((o: any) => o.value)).toEqual(['default', 'db', 'bucket']);
+        });
+
+        it('disables Storage for an internal system (its records are the Oro tables)', async () => {
+            const {modal} = await openForm(entity({systemId: 2, name: 'Oro\\Order'}), {
+                [ORO_ENTITIES_URL]: jsonResponse({entities: [{value: 'Oro\\Order', label: 'Order'}]}),
+                [ORO_FIELDS_URL]: jsonResponse({fields: []})
+            });
+
+            expect(modal.field('storageMode').disabled).toBe(true);
+        });
+
         it('preloads the entity values for an external system without any Oro lookups', async () => {
-            const {modal, fetchSpy} = await openForm(entity({forceDbStorage: 1}));
+            const {modal, fetchSpy} = await openForm(entity({storageMode: 'db'}));
 
             expect(modal.options.title).toBe('aaxis.ontology.entity_manager.edit_title');
             expect(modal.options.values).toEqual({
-                name: 'Order', systemId: '1', uniqueAttribute: 'id', enabled: true, forceDbStorage: true,
+                name: 'Order', systemId: '1', uniqueAttribute: 'id', enabled: true, storageMode: 'db',
                 attributes: entity().attributes
             });
             expect(modal.field('name').type).toBe('text');
@@ -708,7 +737,7 @@ describe('OntologyEntityComponent', () => {
             const {modal, fetchSpy} = await openForm(null, {'/aaxis_ontology_entity_api_create': jsonResponse({success: true})});
 
             await modal.options.onSubmit({
-                name: 'X', systemId: '2', uniqueAttribute: 'id', enabled: 1, forceDbStorage: 0,
+                name: 'X', systemId: '2', uniqueAttribute: 'id', enabled: 1, storageMode: 'db',
                 attributes: [{name: 'a', datatype: '', required: 1}, {name: 'b', datatype: 'text'}]
             });
 
@@ -717,7 +746,7 @@ describe('OntologyEntityComponent', () => {
             expect(init.method).toBe('POST');
             expect(init.headers['X-CSRF-Header']).toBe('tok');
             expect(JSON.parse(init.body)).toEqual({
-                name: 'X', systemId: 2, uniqueAttribute: 'id', enabled: true, forceDbStorage: false,
+                name: 'X', systemId: 2, uniqueAttribute: 'id', enabled: true, storageMode: 'db',
                 attributes: [
                     {name: 'a', datatype: 'undefined', required: true},
                     {name: 'b', datatype: 'text', required: false}

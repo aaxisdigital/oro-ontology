@@ -11,6 +11,7 @@ use Aaxis\Bundle\OntologyBundle\Entity\OntologyFlow;
 use Aaxis\Bundle\OntologyBundle\Entity\OntologySystem;
 use Aaxis\Bundle\OntologyBundle\Exception\OntologyApiException;
 use Aaxis\Bundle\OntologyBundle\Manager\BucketEntityDataStore;
+use Aaxis\Bundle\OntologyBundle\Manager\EntityStorage;
 use Aaxis\Bundle\OntologyBundle\Manager\OntologyDataApiManager;
 use Doctrine\Persistence\ManagerRegistry;
 use Oro\Bundle\SecurityBundle\Attribute\Acl;
@@ -48,11 +49,16 @@ class OntologyDataController extends AbstractController
         $systems = $registry->getRepository(OntologySystem::class)->findBy([], ['name' => 'ASC']);
         $entities = $registry->getRepository(OntologyEntity::class)->findBy([], ['name' => 'ASC']);
 
-        // While "Use Bucket for Entity Data" is on, EXTERNAL entities' records come from the
-        // bucket store (the aaxis_ontology_data rows are a different, inactive backend then).
+        // A bucket-backed entity's records come from the bucket store ({@see EntityStorage}: the
+        // project toggle, or the entity's own storage mode) — its aaxis_ontology_data rows are a
+        // different, inactive backend then. With none, everything is in the table as always.
         $store = $this->container->get(BucketEntityDataStore::class);
-        if ($store->isEnabled()) {
-            $rows = $this->bucketBackedRows($registry, $store, $entities);
+        $inBucket = array_values(array_filter(
+            $entities,
+            static fn (OntologyEntity $entity): bool => EntityStorage::bucketBacked($entity, $store)
+        ));
+        if ($inBucket !== []) {
+            $rows = $this->bucketBackedRows($registry, $store, $entities, $inBucket);
         } else {
             /** @var OntologyData[] $records */
             $records = $registry->getRepository(OntologyData::class)->findBy([], ['updatedAt' => 'DESC']);
@@ -78,28 +84,24 @@ class OntologyDataController extends AbstractController
     }
 
     /**
-     * The grid rows while the bucket backend is on: every EXTERNAL entity's live records, newest
-     * first — from the bucket, or from the table for an entity that FORCES db storage.
+     * The grid rows while some entities are bucket-backed: their live records from the bucket,
+     * every other entity's from the table, newest first.
      *
      * @param array<int, OntologyEntity> $entities
+     * @param list<OntologyEntity>       $inBucket the bucket-backed ones among them
      *
      * @return array<int, array<string, mixed>>
      */
-    private function bucketBackedRows(ManagerRegistry $registry, BucketEntityDataStore $store, array $entities): array
+    private function bucketBackedRows(ManagerRegistry $registry, BucketEntityDataStore $store, array $entities, array $inBucket): array
     {
         $rows = [];
-        foreach ($entities as $entity) {
-            if (!($entity->getSystem()?->isExternal() ?? false)) {
-                continue;
+        $inDb = array_values(array_filter($entities, static fn (OntologyEntity $entity): bool => !\in_array($entity, $inBucket, true)));
+        if ($inDb !== []) {
+            foreach ($registry->getRepository(OntologyData::class)->findBy(['entity' => $inDb]) as $dbRecord) {
+                $rows[] = $this->serialize($dbRecord);
             }
-            if ($entity->isForceDbStorage()) {
-                // Per-entity opt-out: this entity's records still live in (and read from) the DB.
-                foreach ($registry->getRepository(OntologyData::class)->findBy(['entity' => $entity]) as $dbRecord) {
-                    $rows[] = $this->serialize($dbRecord);
-                }
-
-                continue;
-            }
+        }
+        foreach ($inBucket as $entity) {
             foreach ($store->listLatest($entity) as $envelope) {
                 $rows[] = $this->serializeBucketRecord($entity, $envelope);
             }

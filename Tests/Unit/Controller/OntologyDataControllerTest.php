@@ -50,7 +50,7 @@ class OntologyDataControllerTest extends TestCase
 
     private static function entity(int $id, string $name, OntologySystem $system, bool $forceDb = false): OntologyEntity
     {
-        return self::withId((new OntologyEntity())->setName($name)->setSystem($system)->setUniqueAttribute('id')->setForceDbStorage($forceDb), $id);
+        return self::withId((new OntologyEntity())->setName($name)->setSystem($system)->setUniqueAttribute('id')->setStorageMode($forceDb ? OntologyEntity::STORAGE_DB : OntologyEntity::STORAGE_DEFAULT), $id);
     }
 
     /**
@@ -114,7 +114,8 @@ class OntologyDataControllerTest extends TestCase
         $orphan = self::withId((new OntologyEntity())->setName('Orphan'), 13);
         $this->kit->orm->repository(OntologySystem::class)->method('findBy')->willReturn([$erp, $oro]);
         $this->kit->orm->repository(OntologyEntity::class)->method('findBy')->willReturn([$orders, $legacy, $products, $orphan]);
-        $this->kit->orm->repository(OntologyData::class)->method('findBy')->with(['entity' => $legacy])->willReturn([
+        // One table read for every entity NOT on the bucket (an internal one has no rows there).
+        $this->kit->orm->repository(OntologyData::class)->method('findBy')->with(['entity' => [$legacy, $products, $orphan]])->willReturn([
             self::record(7, $legacy, 'L-1', 2, ['x' => 1], '2026-03-04 05:00:00'),
         ]);
         $store->method('listLatest')->with($orders)->willReturn([
@@ -124,7 +125,7 @@ class OntologyDataControllerTest extends TestCase
 
         $body = ControllerKit::decode($this->controller->listAction());
 
-        // Newest first across both stores; internal and system-less entities contribute nothing.
+        // Newest first across both stores.
         self::assertSame(['SO-1', 'L-1', 'SO-2'], array_column($body['records'], 'uniqueId'));
         self::assertSame([
             'id' => 'bucket:10:SO-1', 'bucket' => true, 'system' => 'ERP', 'entity' => 'Order', 'systemId' => 1, 'entityId' => 10,
@@ -134,6 +135,30 @@ class OntologyDataControllerTest extends TestCase
         self::assertSame([1, 2], array_column($body['systems'], 'id'));
         self::assertSame([10, 11, 12, 13], array_column($body['entities'], 'id'));
         self::assertNull($body['entities'][3]['systemId']);
+    }
+
+    public function testAnAlwaysBucketEntityIsListedFromTheBucketWhileTheToggleIsOff(): void
+    {
+        $store = $this->createMock(BucketEntityDataStore::class);
+        $store->method('isEnabled')->willReturn(false);
+        $store->method('isConfigured')->willReturn(true);
+        $this->kit->set(BucketEntityDataStore::class, $store);
+        $erp = self::system(1, 'ERP');
+        $orders = self::entity(10, 'Order', $erp);
+        $events = self::entity(11, 'Event', $erp)->setStorageMode(OntologyEntity::STORAGE_BUCKET);
+        $this->kit->orm->repository(OntologySystem::class)->method('findBy')->willReturn([$erp]);
+        $this->kit->orm->repository(OntologyEntity::class)->method('findBy')->willReturn([$orders, $events]);
+        $this->kit->orm->repository(OntologyData::class)->method('findBy')->with(['entity' => [$orders]])->willReturn([
+            self::record(7, $orders, 'SO-1', 1, ['x' => 1], '2026-03-04 05:00:00'),
+        ]);
+        $store->method('listLatest')->with($events)->willReturn([
+            ['entity' => 'Event', 'uniqueId' => 'E-1', 'version' => 1, 'uuid' => 'u-1', 'updatedAt' => '2026-03-05T10:00:00+00:00', 'payload' => []],
+        ]);
+
+        $body = ControllerKit::decode($this->controller->listAction());
+
+        self::assertSame(['E-1', 'SO-1'], array_column($body['records'], 'uniqueId'));
+        self::assertTrue($body['records'][0]['bucket']);
     }
 
     // --- versions (table backend) -------------------------------------------------------------

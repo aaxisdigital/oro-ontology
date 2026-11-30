@@ -79,7 +79,7 @@ class OntologyDataUpsertProcessorTest extends TestCase
             ->setSystem((new OntologySystem())->setName('ERP')->setExternal($external))
             ->setName('Order')
             ->setUniqueAttribute('id')
-            ->setForceDbStorage($forceDb);
+            ->setStorageMode($forceDb ? OntologyEntity::STORAGE_DB : OntologyEntity::STORAGE_DEFAULT);
         (new \ReflectionProperty(OntologyEntity::class, 'id'))->setValue($entity, 12);
 
         return $this->entity = $entity;

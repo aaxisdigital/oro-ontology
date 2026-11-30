@@ -123,7 +123,7 @@ class OntologyDataApiManagerTest extends TestCase
     private function world(bool $external = true, bool $forceDb = false, string $unique = 'id'): OntologyEntity
     {
         $system = $this->system('ERP', $external);
-        $entity = (new OntologyEntity())->setSystem($system)->setName('Order')->setUniqueAttribute($unique)->setForceDbStorage($forceDb);
+        $entity = (new OntologyEntity())->setSystem($system)->setName('Order')->setUniqueAttribute($unique)->setStorageMode($forceDb ? OntologyEntity::STORAGE_DB : OntologyEntity::STORAGE_DEFAULT);
         self::withId($entity, 12);
         $this->repositories[OntologySystem::class] = static fn (array $criteria): ?object => $criteria['name'] === 'ERP' ? $system : null;
         $this->repositories[OntologyEntity::class] = static fn (array $criteria): ?object => $criteria['name'] === 'Order' && $criteria['system'] === $system ? $entity : null;

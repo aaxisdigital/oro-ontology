@@ -14,9 +14,12 @@ aaxis:
             flow_count:
                 label: 'Flows'
         entity:
-            force_db_storage:
-                label: 'Force DB storage'
-                hint: 'Keep records in the database even when the bucket backend is on.'
+            storage_mode:
+                label: 'Storage'
+                hint: 'Use Default follows the project setting ("Use Bucket for Entity Data").'
+                default: 'Use Default'
+                db: 'Always DB'
+                bucket: 'Always Bucket'
             name:
                 label: 'Name'
             system:

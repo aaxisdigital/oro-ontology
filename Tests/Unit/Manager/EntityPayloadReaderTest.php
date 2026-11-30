@@ -36,7 +36,7 @@ final class EntityPayloadReaderTest extends TestCase
         return (new OntologyEntity())
             ->setName('Order')
             ->setSystem((new OntologySystem())->setName('ERP')->setExternal($external))
-            ->setForceDbStorage($forceDb);
+            ->setStorageMode($forceDb ? OntologyEntity::STORAGE_DB : OntologyEntity::STORAGE_DEFAULT);
     }
 
     public function testItReadsTheTableOldestFirstUpToTheLimit(): void

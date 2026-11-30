@@ -405,13 +405,13 @@ page is the exception — it uses a normal Oro datagrid + server-side CRUD.
     SQL and PHP. The filtered DELETE pair ran in a rolled-back transaction and removed exactly the
     matching records and their history.
   - `Manager/EntityRecordEraser` does count / preview / erase. A bucket-backed entity (external,
-    store on, not force-db) is counted, previewed and filter-erased on the BUCKET:
+    per `EntityStorage::bucketBacked`) is counted, previewed and filter-erased on the BUCKET:
     `listLatest` + `RecordFilter::matches`, then `BucketEntityDataStore::eraseRecords` drops each
     live object and its whole history prefix. Every other entity uses `aaxis_ontology_data`; the
     filtered erase runs history first (`DELETE … USING aaxis_ontology_data d` on the matching
     live rows — the qualified `d.payload` matters, the history table has its own `payload`),
     then the rows, in one transaction. Erasing ALL keeps the old behaviour: both stores, the bucket
-    whenever it is enabled even for force-db entities.
+    whenever it is enabled (or backs the entity) even for Always DB entities.
   - Endpoints:
     - `GET /entities/api/{id}/erase/preview` (`aaxis_ontology_entity_erase_preview`): entity VIEW
       + `OntologyData` VIEW, because it shows content. Query `mode`, `attribute`, `operator`,
@@ -423,8 +423,8 @@ page is the exception — it uses a normal Oro datagrid + server-side CRUD.
   - Flow execution events are deliberately NOT touched — they log what the flows did.
 - **Entity form** (`RecordFormModal`, 840px): row 1 System | Name (50/50; Name turns into an
   Oro-entity combobox for internal systems, same row/width); row 2 Unique attribute | Enabled |
-  Force DB storage (50/15/35; a boolean's hint reads to the right of its switch and switches sit
-  on the inputs' line — both oro-common behaviours); then the attributes collection with
+  Storage (50/15/35; a select, see "Bucket entity-data backend"; switches sit on the inputs'
+  line — an oro-common behaviour); then the attributes collection with
   `fill: true`, so ONLY its rows scroll while the fields above, the "Attributes" title and the
   Add attribute button stay in view (oro-common ≥ the release carrying `FormField.fill`).
 
@@ -2212,15 +2212,24 @@ While the System-Configuration toggle **Use Bucket for Entity Data** is ON (and 
 connection is complete), EXTERNAL entities' records live on the S3 bucket instead of
 `aaxis_ontology_data`/`_history` — the two backends are INDEPENDENT stores: flipping the toggle
 does NOT migrate rows either way (agreed scope; old DB rows simply stop being shown/served).
-Internal entities are untouched (always the Oro tables). **Per-entity opt-out**: the entity's
-`force_db_storage` flag (v1_13 column, default false; the "Force DB storage" toggle in the entity
-form's SECOND row, after Unique attribute and Enabled, its hint to the right of the switch) keeps THAT entity on the DB backend regardless of the global
-toggle — the escape hatch for hot entities where the bucket's LIST+GET-per-record full reads are
-too slow. Every routing decision goes through `isBucketBacked()`/`bucketBacked()` (external AND
-not force_db AND store enabled) — manager reads/writes, the async consumer, Data View (a
-force-db entity's DB rows are listed alongside other entities' bucket rows, keeping their numeric
-ids/versions endpoint), counts, playground. Purge clears bucket objects whenever the STORE is
-enabled even for force-db entities (stale objects from before the flag flipped must go too).
+Internal entities are untouched (always the Oro tables). **Per-entity storage mode**
+(2026-11-30, replaced the v1_13 `force_db_storage` flag — v1_19 adds `storage_mode` and maps
+true → `db`, v1_20 drops the flag): the entity form's **Storage** dropdown (row 2, after Unique
+attribute and Enabled; disabled for internal systems) = `OntologyEntity::STORAGE_MODES`:
+`default` (Use Default — follows the toggle), `db` (Always DB — the escape hatch for hot entities
+where the bucket's LIST+GET-per-record full reads are too slow) and `bucket` (Always Bucket — on
+the bucket even while the toggle is OFF, as long as a connection is configured; without one it
+stays in the DB). Always Bucket is OFFERED only while the toggle is on (twig option
+`bucketForEntityData` = `oro_config_value(...)`) or when the entity already has it, and the save
+endpoint refuses a NEW `bucket` while the store is off (422 `storage_mode_bucket_unavailable`;
+unknown values `storage_mode_invalid`). EVERY routing decision goes through ONE static,
+`Manager/EntityStorage::bucketBacked($entity, $store)` (static so mocked stores still work; it
+asks the store's `isEnabled()` / new `isConfigured()`) — manager reads/writes, the async
+consumer, the eraser, the payload reader (counts, playgrounds) and the Data View list, which is
+now PER ENTITY: with no bucket-backed entity it reads the table as always, otherwise bucket rows
+for those and ONE `findBy(['entity' => <the others>])` for the rest. Purge-all clears bucket
+objects whenever the STORE is enabled or the entity is bucket-backed — even for Always DB
+entities (stale objects from before the mode changed must go too).
 
 Object layout (the entity segment is the entity ID — names are only unique PER SYSTEM and change
 on rename; the uid segment is rawurlencoded so a "/" inside it can't fork keys):

@@ -339,10 +339,7 @@ class OntologyEntityController extends AbstractOntologyController
         return $this->payloadReader()->total($entity);
     }
 
-    /**
-     * Whether this EXTERNAL entity's records live on the config bucket: toggle on + configured,
-     * and the entity does not FORCE DB storage (the per-entity opt-out for hot entities).
-     */
+    /** Whether this entity's records live on the bucket ({@see EntityStorage}). */
     private function bucketBacked(OntologyEntity $entity): bool
     {
         return $this->payloadReader()->bucketBacked($entity);
@@ -377,13 +374,13 @@ class OntologyEntityController extends AbstractOntologyController
         if ($checked instanceof JsonResponse) {
             return $checked;
         }
-        [$system, $name, $uniqueAttribute, $attributeRows] = $checked;
+        [$system, $name, $uniqueAttribute, $attributeRows, $storageMode] = $checked;
 
         $entity->setName($name);
         $entity->setSystem($system);
         $entity->setUniqueAttribute($uniqueAttribute);
         $entity->setEnabled((bool) ($payload['enabled'] ?? true));
-        $entity->setForceDbStorage((bool) ($payload['forceDbStorage'] ?? false));
+        $entity->setStorageMode($storageMode);
 
         $this->syncAttributes($entity, $attributeRows);
 
@@ -400,7 +397,7 @@ class OntologyEntityController extends AbstractOntologyController
      *
      * @param array<string, mixed> $payload
      *
-     * @return array{0: OntologySystem, 1: string, 2: string, 3: array<int, array<string, mixed>>}|JsonResponse
+     * @return array{0: OntologySystem, 1: string, 2: string, 3: array<int, array<string, mixed>>, 4: string}|JsonResponse
      */
     private function checkEntityPayload(OntologyEntity $entity, array $payload): array|JsonResponse
     {
@@ -409,6 +406,7 @@ class OntologyEntityController extends AbstractOntologyController
         $system = $systemId > 0 ? $this->registry()->getRepository(OntologySystem::class)->find($systemId) : null;
         $uniqueAttribute = trim((string) ($payload['uniqueAttribute'] ?? ''));
         $attributeRows = \is_array($payload['attributes'] ?? null) ? $payload['attributes'] : [];
+        $storageMode = $payload['storageMode'] ?? OntologyEntity::STORAGE_DEFAULT;
 
         $message = match (true) {
             $name === '' => $this->trans('aaxis.ontology.entity_manager.name_required'),
@@ -419,6 +417,12 @@ class OntologyEntityController extends AbstractOntologyController
             // here rather than letting every upsert fail with "missing unique attribute".
             str_contains($uniqueAttribute, '.') => $this->trans('aaxis.ontology.entity_manager.unique_attribute_no_dots'),
             $this->nameTaken($entity, $system, $name) => $this->trans('aaxis.ontology.entity_manager.name_unique'),
+            !\in_array($storageMode, OntologyEntity::STORAGE_MODES, true) => $this->trans('aaxis.ontology.entity_manager.storage_mode_invalid'),
+            // "Always Bucket" is offered only while the project keeps entity data on the bucket
+            // (the form hides it otherwise); an entity that already has it may keep it.
+            $storageMode === OntologyEntity::STORAGE_BUCKET && $entity->getStorageMode() !== OntologyEntity::STORAGE_BUCKET
+                && !$this->container->get(BucketEntityDataStore::class)->isEnabled()
+                => $this->trans('aaxis.ontology.entity_manager.storage_mode_bucket_unavailable'),
             // Internal systems mirror the real OroCommerce model: the entity must be a known
             // OroCommerce entity (name = its class) and every attribute one of its fields.
             default => $system->isExternal() ? null : $this->validateInternalEntity($name, $attributeRows),
@@ -426,7 +430,7 @@ class OntologyEntityController extends AbstractOntologyController
 
         return $message !== null
             ? new JsonResponse(['success' => false, 'message' => $message], 422)
-            : [$system, $name, $uniqueAttribute, $attributeRows];
+            : [$system, $name, $uniqueAttribute, $attributeRows, $storageMode];
     }
 
     /** Whether ANOTHER entity of the system already carries the name (names are unique per system). */
@@ -502,7 +506,7 @@ class OntologyEntityController extends AbstractOntologyController
             'displayName' => $displayName,
             'uniqueAttribute' => $entity->getUniqueAttribute(),
             'enabled' => $entity->isEnabled(),
-            'forceDbStorage' => $entity->isForceDbStorage(),
+            'storageMode' => $entity->getStorageMode(),
             'systemId' => $system?->getId(),
             'systemName' => $system?->getName(),
             'attributeCount' => \count($attributes),
