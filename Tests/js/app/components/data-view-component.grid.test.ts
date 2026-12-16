@@ -1,7 +1,7 @@
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
 import messenger from 'oroui/js/messenger';
 import {ENTITIES, LIST_URL, mountDataView, record, SYSTEMS} from '../../helpers/data-view';
-import {FakeDialog, FakeRecordForm, flush, jsonResponse, resetFakes} from '../../helpers/page-mocks';
+import {FakeDialog, FakeRecordForm, FIRST_PAGE_QUERY, flush, jsonResponse, resetFakes, stubFetch} from '../../helpers/page-mocks';
 
 vi.mock('aaxiscommon/js/app/widgets/data-grid', async () => (await import('../../helpers/page-mocks')).dataGridModule());
 vi.mock('aaxiscommon/js/app/widgets/dialog', async () => (await import('../../helpers/page-mocks')).dialogModule());
@@ -59,61 +59,104 @@ describe('OntologyDataViewComponent — grid, loading and version lookup', () =>
         });
     });
 
-    describe('loading', () => {
-        it('loads records, systems and entities and clears the busy state', async () => {
+    describe('loading (one page at a time — DataGrid remote mode)', () => {
+        const listCalls = (fetchSpy: any): string[] => fetchSpy.mock.calls.map((c: any[]) => c[0]).filter((u: string) => u.startsWith(LIST_URL));
+        const sentQuery = (url: string): any => JSON.parse(new URL(url, 'http://x').searchParams.get('q') || 'null');
+
+        it('hands the grid a page source; mounting asks for the first page with the query as ?q= JSON', async () => {
             const {grid, component, $el, fetchSpy} = mountDataView();
 
+            expect(typeof grid.options.source).toBe('function');
             expect($el.find('[data-role="refresh"]').prop('disabled')).toBe(true);
-            await flush();
+            const page = await grid.lastPage;
 
-            expect(fetchSpy).toHaveBeenCalledWith(LIST_URL, {credentials: 'same-origin'});
-            expect(grid.setRows).toHaveBeenCalledWith([record()]);
+            expect(listCalls(fetchSpy)).toHaveLength(1);
+            expect(sentQuery(listCalls(fetchSpy)[0])).toEqual(FIRST_PAGE_QUERY);
+            expect(fetchSpy.mock.calls[0][1]).toEqual({credentials: 'same-origin'});
+            expect(page).toEqual({rows: [record()], total: 1, page: 1});
+            expect(grid.setRows).not.toHaveBeenCalled();
             expect(component.systems).toEqual(SYSTEMS);
             expect(component.entities).toEqual(ENTITIES);
             expect($el.find('[data-role="refresh"]').prop('disabled')).toBe(false);
         });
 
-        it('tolerates a payload with no lists', async () => {
-            const {grid, component} = mountDataView({}, {[LIST_URL]: jsonResponse({})});
-            await flush();
+        it('sends whatever the grid asks — sort, filters, page — and passes the served page back', async () => {
+            const {grid, fetchSpy} = mountDataView({}, {
+                [LIST_URL]: jsonResponse({records: [record({id: 9})], total: 61, page: 3, systems: SYSTEMS, entities: ENTITIES})
+            });
+            await grid.lastPage;
+            const query = {page: 4, pageSize: 25, sort: {key: 'uniqueId', dir: 'desc'}, filters: [{key: 'entity', operator: 'equals', value: 'Order'}]};
 
-            expect(grid.setRows).toHaveBeenCalledWith([]);
+            const page = await grid.options.source(query);
+
+            expect(sentQuery(listCalls(fetchSpy)[1])).toEqual(query);
+            expect(page).toEqual({rows: [record({id: 9})], total: 61, page: 3});
+        });
+
+        it('tolerates an answer with no lists or counts', async () => {
+            const {grid, component} = mountDataView({}, {[LIST_URL]: jsonResponse({})});
+
+            expect(await grid.lastPage).toEqual({rows: [], total: 0, page: undefined});
             expect(component.systems).toEqual([]);
             expect(component.entities).toEqual([]);
         });
 
-        it('flashes an error when loading fails', async () => {
-            const {$el} = mountDataView({}, {[LIST_URL]: Promise.reject(new Error('down'))});
+        it.each([
+            ['a network failure', () => Promise.reject(new Error('down'))],
+            ['an HTTP error', () => jsonResponse({error: 'nope'}, false)]
+        ])('flashes and rejects on %s, so the grid keeps its rows', async (_label, answer) => {
+            const {grid, $el} = mountDataView({}, {[LIST_URL]: answer});
             await flush();
 
+            await expect(grid.options.source(FIRST_PAGE_QUERY)).rejects.toThrow();
             expect(messenger.notificationFlashMessage).toHaveBeenCalledWith('error', 'aaxis.ontology.data_view.load_error');
             expect($el.find('[data-role="refresh"]').prop('disabled')).toBe(false);
         });
 
-        it('wires the toolbar: refresh reloads, columns opens the settings', async () => {
+        it('keeps Refresh spinning until the LAST of overlapping requests settles', async () => {
+            let release: (v: any) => void = () => undefined;
+            const {grid, $el} = mountDataView();
+            await grid.lastPage;
+            stubFetch({[LIST_URL]: new Promise(resolve => {
+                release = resolve;
+            })});
+
+            const first = grid.options.source(FIRST_PAGE_QUERY);
+            const second = grid.options.source(FIRST_PAGE_QUERY);
+            expect($el.find('[data-role="refresh"]').prop('disabled')).toBe(true);
+            release(jsonResponse({records: [], total: 0}));
+            await Promise.all([first, second]);
+
+            expect($el.find('[data-role="refresh"]').prop('disabled')).toBe(false);
+        });
+
+        it('wires the toolbar: refresh asks the grid again, columns opens the settings', async () => {
             const {grid, $el, fetchSpy} = mountDataView();
-            await flush();
+            await grid.lastPage;
 
             $el.find('[data-role="refresh"]').trigger('click');
             $el.find('[data-role="columns-settings"]').trigger('click');
+            await grid.lastPage;
 
-            expect(fetchSpy.mock.calls.filter(c => c[0] === LIST_URL)).toHaveLength(2);
+            expect(grid.reload).toHaveBeenCalledTimes(1);
+            expect(listCalls(fetchSpy)).toHaveLength(2);
             expect(grid.toggleColumnSettings).toHaveBeenCalledTimes(1);
         });
     });
 
     describe('?entity= deep link', () => {
-        it('filters the grid on the entity name once, after the first load', async () => {
+        it('filters the grid on the entity name BEFORE it mounts, so the first page is already filtered', async () => {
             window.history.replaceState({}, '', '/?entity=%20Order%20');
             const {grid, $el} = mountDataView();
-            await flush();
+            await grid.lastPage;
 
             expect(grid.setFilter).toHaveBeenCalledWith('entity', {operator: 'equals', value: 'Order'});
+            expect(grid.setFilter.mock.invocationCallOrder[0]).toBeLessThan(grid.mount.mock.invocationCallOrder[0]);
             expect(grid.options.urlState).toBe(true);
             expect(window.location.search).toBe('');
 
             $el.find('[data-role="refresh"]').trigger('click');
-            await flush();
+            await grid.lastPage;
             expect(grid.setFilter).toHaveBeenCalledTimes(1);
         });
 

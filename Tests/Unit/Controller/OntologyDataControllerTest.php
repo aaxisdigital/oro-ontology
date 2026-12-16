@@ -75,33 +75,84 @@ class OntologyDataControllerTest extends TestCase
         self::assertSame([], $this->controller->indexAction());
     }
 
-    // --- list: table backend ------------------------------------------------------------------
+    // --- list: one page per request ------------------------------------------------------------
 
-    public function testTheListServesTheTableRowsWithThePickerLists(): void
+    /**
+     * @param array<string, callable(string, array<string, mixed>): mixed> $answers by connection method
+     *
+     * @return \ArrayObject<int, array{string, string}> method + SQL of every statement
+     */
+    private function scriptConnection(array $answers): \ArrayObject
+    {
+        $log = new \ArrayObject();
+        foreach (['fetchOne', 'fetchAllAssociative', 'fetchFirstColumn', 'fetchAllKeyValue'] as $method) {
+            $this->kit->orm->connection->method($method)->willReturnCallback(
+                static function (string $sql, array $params = []) use ($method, $answers, $log): mixed {
+                    $log[] = [$method, $sql];
+
+                    return isset($answers[$method]) ? $answers[$method]($sql, $params) : ($method === 'fetchOne' ? 0 : []);
+                }
+            );
+        }
+
+        return $log;
+    }
+
+    public function testTheListServesOnePageWithItsTotalAndThePickerLists(): void
     {
         $erp = self::system(1, 'ERP');
         $order = self::entity(10, 'Order', $erp);
         $this->kit->orm->repository(OntologySystem::class)->method('findBy')->with([], ['name' => 'ASC'])->willReturn([$erp]);
         $this->kit->orm->repository(OntologyEntity::class)->method('findBy')->with([], ['name' => 'ASC'])->willReturn([$order]);
-        $this->kit->orm->repository(OntologyData::class)->expects(self::once())->method('findBy')->with([], ['updatedAt' => 'DESC'])->willReturn([
-            self::record(5, $order, 'SO-1', 3, ['qty' => 2]),
-            self::record(6, $order, 'SO-2', 1, null),
+        $this->kit->orm->repository(OntologyData::class)->expects(self::never())->method('findBy');
+        $log = $this->scriptConnection([
+            'fetchOne' => static fn (): int => 26,
+            'fetchAllAssociative' => static fn (): array => [
+                ['id' => 5, 'entity_id' => 10, 'unique_id' => 'SO-1', 'uuid' => 'uuid-5', 'version' => 3, 'updated_at' => '2026-03-04 05:06:07'],
+            ],
+            'fetchAllKeyValue' => static fn (): array => [5 => '{"qty": 2}'],
         ]);
+        $q = json_encode(['page' => 2, 'pageSize' => 25, 'sort' => ['key' => 'uniqueId', 'dir' => 'desc'], 'filters' => []]);
 
-        $body = ControllerKit::decode($this->controller->listAction());
+        $body = ControllerKit::decode($this->controller->listAction(Request::create('/', 'GET', ['q' => $q])));
 
         self::assertSame([
             'id' => 5, 'system' => 'ERP', 'entity' => 'Order', 'systemId' => 1, 'entityId' => 10, 'uniqueId' => 'SO-1',
-            'uuid' => 'uuid-5', 'version' => 3, 'payload' => '{"qty":2}', 'updatedAt' => '2026-03-04T05:06:07+00:00',
+            'uuid' => 'uuid-5', 'version' => 3, 'payload' => '{"qty": 2}', 'updatedAt' => '2026-03-04T05:06:07+00:00',
         ], $body['records'][0]);
-        self::assertSame('', $body['records'][1]['payload'], 'an empty payload is an empty string, not "null"');
+        self::assertSame(26, $body['total']);
+        self::assertSame(2, $body['page']);
+        self::assertStringEndsWith('ORDER BY lower(d.unique_id) DESC, d.updated_at DESC, d.id DESC LIMIT 25 OFFSET 25', $log[1][1]);
         self::assertSame([['id' => 1, 'name' => 'ERP']], $body['systems']);
         self::assertSame([['id' => 10, 'name' => 'Order', 'systemId' => 1, 'uniqueAttribute' => 'id']], $body['entities']);
     }
 
-    // --- list: bucket backend -----------------------------------------------------------------
+    /**
+     * @dataProvider unreadableQueries
+     */
+    public function testAnUnreadableQueryServesTheFirstPage(?string $q): void
+    {
+        $this->kit->orm->repository(OntologySystem::class)->method('findBy')->willReturn([]);
+        $this->kit->orm->repository(OntologyEntity::class)->method('findBy')->willReturn([]);
+        $log = $this->scriptConnection(['fetchOne' => static fn (): int => 3]);
 
-    public function testTheListServesBucketRecordsForExternalEntitiesWhileTheToggleIsOn(): void
+        $body = ControllerKit::decode($this->controller->listAction(Request::create('/', 'GET', $q === null ? [] : ['q' => $q])));
+
+        self::assertSame(['records' => [], 'total' => 3, 'page' => 1, 'systems' => [], 'entities' => []], $body);
+        self::assertStringEndsWith('ORDER BY d.updated_at DESC, d.id DESC LIMIT 25 OFFSET 0', $log[1][1]);
+    }
+
+    /**
+     * @return iterable<string, array{?string}>
+     */
+    public static function unreadableQueries(): iterable
+    {
+        yield 'missing' => [null];
+        yield 'not JSON' => ['{page: 2'];
+        yield 'not an object' => ['"page 2"'];
+    }
+
+    public function testTheListMergesBucketRecordsForExternalEntitiesWhileTheToggleIsOn(): void
     {
         $store = $this->createMock(BucketEntityDataStore::class);
         $store->method('isEnabled')->willReturn(true);
@@ -111,30 +162,34 @@ class OntologyDataControllerTest extends TestCase
         $orders = self::entity(10, 'Order', $erp);
         $legacy = self::entity(11, 'Legacy', $erp, true);
         $products = self::entity(12, 'Product', $oro);
-        $orphan = self::withId((new OntologyEntity())->setName('Orphan'), 13);
         $this->kit->orm->repository(OntologySystem::class)->method('findBy')->willReturn([$erp, $oro]);
-        $this->kit->orm->repository(OntologyEntity::class)->method('findBy')->willReturn([$orders, $legacy, $products, $orphan]);
-        // One table read for every entity NOT on the bucket (an internal one has no rows there).
-        $this->kit->orm->repository(OntologyData::class)->method('findBy')->with(['entity' => [$legacy, $products, $orphan]])->willReturn([
-            self::record(7, $legacy, 'L-1', 2, ['x' => 1], '2026-03-04 05:00:00'),
+        $this->kit->orm->repository(OntologyEntity::class)->method('findBy')->willReturn([$orders, $legacy, $products]);
+        // The table is read only for the entities NOT on the bucket (an internal one has no rows there).
+        $log = $this->scriptConnection([
+            'fetchOne' => static fn (): int => 1,
+            'fetchAllAssociative' => static fn (): array => [
+                ['id' => 7, 'entity_id' => 11, 'unique_id' => 'L-1', 'uuid' => 'u-7', 'version' => 2, 'updated_at' => '2026-03-04 05:00:00'],
+            ],
+            'fetchAllKeyValue' => static fn (): array => [7 => '{"x": 1}'],
         ]);
         $store->method('listLatest')->with($orders)->willReturn([
             ['entity' => 'Order', 'uniqueId' => 'SO-1', 'version' => 4, 'uuid' => 'u-1', 'updatedAt' => '2026-03-05T10:00:00+00:00', 'payload' => ['qty' => 9]],
             ['entity' => 'Order', 'uniqueId' => 'SO-2', 'version' => 1, 'uuid' => 'u-2', 'updatedAt' => '2026-03-01T10:00:00+00:00', 'payload' => []],
         ]);
 
-        $body = ControllerKit::decode($this->controller->listAction());
+        $body = ControllerKit::decode($this->controller->listAction(Request::create('/')));
 
+        self::assertStringEndsWith('AND d.entity_id IN (11, 12)', $log[0][1]);
         // Newest first across both stores.
         self::assertSame(['SO-1', 'L-1', 'SO-2'], array_column($body['records'], 'uniqueId'));
+        self::assertSame(3, $body['total']);
         self::assertSame([
             'id' => 'bucket:10:SO-1', 'bucket' => true, 'system' => 'ERP', 'entity' => 'Order', 'systemId' => 1, 'entityId' => 10,
             'uniqueId' => 'SO-1', 'uuid' => 'u-1', 'version' => 4, 'payload' => '{"qty":9}', 'updatedAt' => '2026-03-05T10:00:00+00:00',
         ], $body['records'][0]);
         self::assertSame(7, $body['records'][1]['id'], 'a force-DB entity still reads its table rows');
+        self::assertSame('{"x": 1}', $body['records'][1]['payload']);
         self::assertSame([1, 2], array_column($body['systems'], 'id'));
-        self::assertSame([10, 11, 12, 13], array_column($body['entities'], 'id'));
-        self::assertNull($body['entities'][3]['systemId']);
     }
 
     public function testAnAlwaysBucketEntityIsListedFromTheBucketWhileTheToggleIsOff(): void
@@ -148,15 +203,19 @@ class OntologyDataControllerTest extends TestCase
         $events = self::entity(11, 'Event', $erp)->setStorageMode(OntologyEntity::STORAGE_BUCKET);
         $this->kit->orm->repository(OntologySystem::class)->method('findBy')->willReturn([$erp]);
         $this->kit->orm->repository(OntologyEntity::class)->method('findBy')->willReturn([$orders, $events]);
-        $this->kit->orm->repository(OntologyData::class)->method('findBy')->with(['entity' => [$orders]])->willReturn([
-            self::record(7, $orders, 'SO-1', 1, ['x' => 1], '2026-03-04 05:00:00'),
+        $log = $this->scriptConnection([
+            'fetchOne' => static fn (): int => 1,
+            'fetchAllAssociative' => static fn (): array => [
+                ['id' => 7, 'entity_id' => 10, 'unique_id' => 'SO-1', 'uuid' => 'u-7', 'version' => 1, 'updated_at' => '2026-03-04 05:00:00'],
+            ],
         ]);
         $store->method('listLatest')->with($events)->willReturn([
             ['entity' => 'Event', 'uniqueId' => 'E-1', 'version' => 1, 'uuid' => 'u-1', 'updatedAt' => '2026-03-05T10:00:00+00:00', 'payload' => []],
         ]);
 
-        $body = ControllerKit::decode($this->controller->listAction());
+        $body = ControllerKit::decode($this->controller->listAction(Request::create('/')));
 
+        self::assertStringEndsWith('AND d.entity_id IN (10)', $log[0][1]);
         self::assertSame(['E-1', 'SO-1'], array_column($body['records'], 'uniqueId'));
         self::assertTrue($body['records'][0]['bucket']);
     }

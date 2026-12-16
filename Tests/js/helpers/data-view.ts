@@ -19,13 +19,13 @@ export function record(overrides: Record<string, unknown> = {}): any {
     };
 }
 
-/** Mounts the Data View on a fresh page element; the list endpoint answers with `records`. */
+/** Mounts the Data View on a fresh page element; the list endpoint answers every page with `records`. */
 export function mountDataView(
     options: Record<string, unknown> = {}, routes: Record<string, any> = {}, records: any[] = [record()]
 ) {
     const $el = pageElement();
     const fetchSpy = stubFetch({
-        [LIST_URL]: jsonResponse({records, systems: SYSTEMS, entities: ENTITIES}),
+        [LIST_URL]: jsonResponse({records, total: records.length, page: 1, systems: SYSTEMS, entities: ENTITIES}),
         ...routes
     });
     const component: any = new (DataViewComponent as any)({_sourceElement: $el, canCreate: true, ...options});

@@ -24,7 +24,7 @@ class AaxisOntologyBundleInstaller implements Installation
     #[\Override]
     public function getMigrationVersion(): string
     {
-        return 'v1_21';
+        return 'v1_22';
     }
 
     #[\Override]
@@ -43,6 +43,9 @@ class AaxisOntologyBundleInstaller implements Installation
         $this->addForeignKeys($schema);
         // After the entity table: the playground scripts reference it (and oro_user).
         DwlScriptTable::create($schema);
+
+        // The Data View's case-insensitive Unique Id index: an expression, raw SQL only.
+        $queries->addPostQuery(DataTableIndexes::UNIQUE_ID_LOWER_SQL);
 
         // Data upsert PostgreSQL functions (validation, diff/merge helpers, upsert routine).
         foreach (OntologyDataFunctions::all() as $functionSql) {
@@ -115,7 +118,7 @@ class AaxisOntologyBundleInstaller implements Installation
         $table->setPrimaryKey(['id']);
         $table->addIndex(['entity_id'], 'aaxis_ontology_data_entity_idx');
         $table->addIndex(['unique_id'], 'aaxis_ontology_data_unique_id_idx');
-        $table->addIndex(['updated_at'], 'aaxis_ontology_data_updated_at_idx');
+        DataTableIndexes::add($table);
         $table->addUniqueIndex(['entity_id', 'unique_id'], 'aaxis_ontology_data_entity_uid_uidx');
     }
 

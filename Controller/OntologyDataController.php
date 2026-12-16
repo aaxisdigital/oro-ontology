@@ -11,7 +11,8 @@ use Aaxis\Bundle\OntologyBundle\Entity\OntologyFlow;
 use Aaxis\Bundle\OntologyBundle\Entity\OntologySystem;
 use Aaxis\Bundle\OntologyBundle\Exception\OntologyApiException;
 use Aaxis\Bundle\OntologyBundle\Manager\BucketEntityDataStore;
-use Aaxis\Bundle\OntologyBundle\Manager\EntityStorage;
+use Aaxis\Bundle\OntologyBundle\Manager\DataViewLister;
+use Aaxis\Bundle\OntologyBundle\Manager\DataViewQuery;
 use Aaxis\Bundle\OntologyBundle\Manager\OntologyDataApiManager;
 use Doctrine\Persistence\ManagerRegistry;
 use Oro\Bundle\SecurityBundle\Attribute\Acl;
@@ -40,33 +41,30 @@ class OntologyDataController extends AbstractController
         return [];
     }
 
+    /**
+     * One page of the grid ({@see DataViewLister}): `?q=` carries the grid's request as JSON —
+     * `{page, pageSize, sort: {key, dir}|null, filters: [{key, operator, value, range?}]}` — and
+     * the answer is `{records, total, page}` plus the system / entity lists the Add Data form
+     * picks from. A missing or unreadable `q` is the first page in the default order.
+     */
     #[Route(path: '/data-view/api/list', name: 'aaxis_ontology_data_list', options: ['expose' => true], methods: ['GET'])]
     #[AclAncestor('aaxis_ontology_data_view')]
-    public function listAction(): JsonResponse
+    public function listAction(Request $request): JsonResponse
     {
         $registry = $this->container->get(ManagerRegistry::class);
 
         $systems = $registry->getRepository(OntologySystem::class)->findBy([], ['name' => 'ASC']);
         $entities = $registry->getRepository(OntologyEntity::class)->findBy([], ['name' => 'ASC']);
 
-        // A bucket-backed entity's records come from the bucket store ({@see EntityStorage}: the
-        // project toggle, or the entity's own storage mode) — its aaxis_ontology_data rows are a
-        // different, inactive backend then. With none, everything is in the table as always.
-        $store = $this->container->get(BucketEntityDataStore::class);
-        $inBucket = array_values(array_filter(
-            $entities,
-            static fn (OntologyEntity $entity): bool => EntityStorage::bucketBacked($entity, $store)
-        ));
-        if ($inBucket !== []) {
-            $rows = $this->bucketBackedRows($registry, $store, $entities, $inBucket);
-        } else {
-            /** @var OntologyData[] $records */
-            $records = $registry->getRepository(OntologyData::class)->findBy([], ['updatedAt' => 'DESC']);
-            $rows = array_map($this->serialize(...), $records);
-        }
+        $raw = $request->query->get('q');
+        $query = DataViewQuery::parse(\is_string($raw) ? json_decode($raw, true) : null);
+        $page = (new DataViewLister($registry->getConnection(), $this->container->get(BucketEntityDataStore::class)))
+            ->page($query, $entities);
 
         return new JsonResponse([
-            'records' => $rows,
+            'records' => $page['rows'],
+            'total' => $page['total'],
+            'page' => $page['page'],
             'systems' => array_map(
                 static fn (OntologySystem $s) => ['id' => $s->getId(), 'name' => $s->getName()],
                 $systems
@@ -81,34 +79,6 @@ class OntologyDataController extends AbstractController
                 $entities
             ),
         ]);
-    }
-
-    /**
-     * The grid rows while some entities are bucket-backed: their live records from the bucket,
-     * every other entity's from the table, newest first.
-     *
-     * @param array<int, OntologyEntity> $entities
-     * @param list<OntologyEntity>       $inBucket the bucket-backed ones among them
-     *
-     * @return array<int, array<string, mixed>>
-     */
-    private function bucketBackedRows(ManagerRegistry $registry, BucketEntityDataStore $store, array $entities, array $inBucket): array
-    {
-        $rows = [];
-        $inDb = array_values(array_filter($entities, static fn (OntologyEntity $entity): bool => !\in_array($entity, $inBucket, true)));
-        if ($inDb !== []) {
-            foreach ($registry->getRepository(OntologyData::class)->findBy(['entity' => $inDb]) as $dbRecord) {
-                $rows[] = $this->serialize($dbRecord);
-            }
-        }
-        foreach ($inBucket as $entity) {
-            foreach ($store->listLatest($entity) as $envelope) {
-                $rows[] = $this->serializeBucketRecord($entity, $envelope);
-            }
-        }
-        usort($rows, static fn (array $a, array $b): int => strcmp((string) $b['updatedAt'], (string) $a['updatedAt']));
-
-        return $rows;
     }
 
     #[Route(path: '/data-view/api/{id}/versions', name: 'aaxis_ontology_data_versions', requirements: ['id' => '\d+'], options: ['expose' => true], methods: ['GET'])]
@@ -290,32 +260,6 @@ class OntologyDataController extends AbstractController
         return new JsonResponse(['versions' => $versions]);
     }
 
-    /**
-     * A bucket-store record serialized in the grid's row shape. `id` is a synthetic string (the
-     * store has no numeric row ids) and `bucket: true` routes the row's Versions action to the
-     * by-key endpoint above.
-     *
-     * @param array<string, mixed> $envelope
-     *
-     * @return array<string, mixed>
-     */
-    private function serializeBucketRecord(OntologyEntity $entity, array $envelope): array
-    {
-        return [
-            'id' => 'bucket:' . $entity->getId() . ':' . $envelope['uniqueId'],
-            'bucket' => true,
-            'system' => $entity->getSystem()?->getName(),
-            'entity' => $entity->getName(),
-            'systemId' => $entity->getSystem()?->getId(),
-            'entityId' => $entity->getId(),
-            'uniqueId' => $envelope['uniqueId'],
-            'uuid' => $envelope['uuid'],
-            'version' => $envelope['version'],
-            'payload' => json_encode($envelope['payload']),
-            'updatedAt' => $envelope['updatedAt'],
-        ];
-    }
-
     #[Route(path: '/data-view/api', name: 'aaxis_ontology_data_create', options: ['expose' => true], methods: ['POST'])]
     #[Acl(id: 'aaxis_ontology_data_create', type: 'entity', class: OntologyData::class, permission: 'CREATE')]
     #[CsrfProtection]
@@ -441,29 +385,6 @@ class OntologyDataController extends AbstractController
         $json = json_encode($xml);
 
         return $json === false ? [] : (array) json_decode($json, true);
-    }
-
-    /**
-     * @return array<string, mixed>
-     */
-    private function serialize(OntologyData $record): array
-    {
-        $payload = $record->getPayload();
-
-        return [
-            'id' => $record->getId(),
-            'system' => $record->getSystem()?->getName(),
-            'entity' => $record->getEntity()?->getName(),
-            // Ids as well as names: the row's "Update" action reopens the Add Data form locked to
-            // exactly this record's system/entity, and names alone are ambiguous across systems.
-            'systemId' => $record->getSystem()?->getId(),
-            'entityId' => $record->getEntity()?->getId(),
-            'uniqueId' => $record->getUniqueId(),
-            'uuid' => $record->getUuid(),
-            'version' => $record->getVersion(),
-            'payload' => $payload === null ? '' : json_encode($payload),
-            'updatedAt' => $record->getUpdatedAt()?->format(\DateTimeInterface::ATOM),
-        ];
     }
 
     #[\Override]

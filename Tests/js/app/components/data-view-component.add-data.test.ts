@@ -2,7 +2,7 @@ import $ from 'jquery';
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
 import messenger from 'oroui/js/messenger';
 import {ENTITIES, LIST_URL, mountDataView, record} from '../../helpers/data-view';
-import {FakeDialog, FakeSelect2, flush, jsonResponse, resetFakes} from '../../helpers/page-mocks';
+import {FakeDialog, FakeGrid, FakeSelect2, flush, jsonResponse, resetFakes} from '../../helpers/page-mocks';
 
 vi.mock('aaxiscommon/js/app/widgets/data-grid', async () => (await import('../../helpers/page-mocks')).dataGridModule());
 vi.mock('aaxiscommon/js/app/widgets/dialog', async () => (await import('../../helpers/page-mocks')).dialogModule());
@@ -397,7 +397,9 @@ describe('OntologyDataViewComponent — Add / Update Data form', () => {
             expect(JSON.parse(init.body)).toEqual({entityId: 10, format: 'json', payload: '{"id":"A-1"}'});
             expect(messenger.notificationFlashMessage).toHaveBeenCalledWith('success', 'aaxis.ontology.data_view.saved');
             expect(dialog.close).toHaveBeenCalled();
-            expect(fetchSpy.mock.calls.filter(c => c[0] === LIST_URL)).toHaveLength(2);
+            // The grid asks for its page again (mount + this reload).
+            expect(FakeGrid.instances[0].reload).toHaveBeenCalledTimes(1);
+            expect(fetchSpy.mock.calls.filter(c => String(c[0]).startsWith(LIST_URL))).toHaveLength(2);
         });
 
         it('sends CSV payloads as CSV', async () => {

@@ -5,7 +5,7 @@ import messenger from 'oroui/js/messenger';
 import Select2View from 'oroform/js/app/views/select2-view';
 import 'jquery.select2';
 import BaseComponent from 'oroui/js/app/components/base/component';
-import DataGrid from 'aaxiscommon/js/app/widgets/data-grid';
+import DataGrid, {type GridPage, type GridQuery} from 'aaxiscommon/js/app/widgets/data-grid';
 import Dialog from 'aaxiscommon/js/app/widgets/dialog';
 import {apiFetch, bindGridToolbar, formatDateTime, setRefreshBusy, takeQueryParam} from './component-support';
 import {escapeHtml, highlightJson, isPlainObject, pruneToDiff, renderVersionDiffHtml} from '../widgets/json-diff';
@@ -113,15 +113,15 @@ class OntologyDataViewComponent extends BaseComponent {
     private $addPayloadError: any = null;
     private $addSubmit: any = null;
     /**
-     * `?entity=` seeds the grid filter once; later refreshes must not re-impose it.
-     * Declared with `!` and assigned in initialize() — a field initializer would run AFTER the base
-     * constructor has already called initialize() (see CommonBundle/CLAUDE.md).
+     * Page requests in flight (the Refresh button spins while any is). Declared with `!` and
+     * assigned in initialize() — a field initializer would run AFTER the base constructor has
+     * already called initialize() (see CommonBundle/CLAUDE.md).
      */
-    private entityFilterApplied!: boolean;
+    private pending!: number;
 
     initialize(options: OntologyDataViewOptions): void {
         this.$el = options._sourceElement;
-        this.entityFilterApplied = false;
+        this.pending = 0;
 
         this.grid = new DataGrid({
             columns: [
@@ -145,8 +145,12 @@ class OntologyDataViewComponent extends BaseComponent {
             urlState: true,
             preferencesUrl: routing.generate('aaxis_common_grid_preference_get', {gridKey: 'ontology-data-view'}),
             emptyText: __('aaxis.ontology.data_view.empty'),
-            onAction: (action, row) => this.onAction(action, row as DataRecord)
+            onAction: (action, row) => this.onAction(action, row as DataRecord),
+            // Paged on the server: the table holds hundreds of thousands of records.
+            source: query => this.fetchPage(query)
         });
+        this.applyEntityFromUrl();
+        // Mounting asks for the first page — already filtered when the URL said so.
         this.grid.mount(this.$el.find('[data-role="list"]'));
 
         bindGridToolbar(this.$el, 'aaxisOntologyData', () => this.load(), () => this.grid);
@@ -154,8 +158,6 @@ class OntologyDataViewComponent extends BaseComponent {
             e.preventDefault();
             this.openAddData();
         });
-
-        this.load();
     }
 
     private onAction(action: string, row: DataRecord): void {
@@ -1027,31 +1029,54 @@ class OntologyDataViewComponent extends BaseComponent {
         $error.text(message).removeAttr('hidden');
     }
 
+    /** Refresh / after a write: the grid asks for the page on screen again. */
     private load(): void {
+        void this.grid.reload();
+    }
+
+    /**
+     * The grid's page requests (DataGrid `source`): the query travels as JSON in `?q=` and the
+     * server answers that page, the total, and the system / entity lists the Add Data form uses.
+     * A failure flashes and rejects, so the grid keeps the rows it shows.
+     */
+    private fetchPage(query: GridQuery): Promise<GridPage> {
+        this.pending++;
         this.setBusy(true);
-        fetch(routing.generate('aaxis_ontology_data_list'), {credentials: 'same-origin'})
-            .then(r => r.json())
-            .then((data: {records: DataRecord[]; systems?: SystemRef[]; entities?: EntityRef[]}) => {
+        const url = routing.generate('aaxis_ontology_data_list') + '?q=' + encodeURIComponent(JSON.stringify(query));
+
+        return fetch(url, {credentials: 'same-origin'})
+            .then(r => {
+                if (!r.ok) {
+                    throw new Error('HTTP ' + r.status);
+                }
+                return r.json();
+            })
+            .then((data: {records?: DataRecord[]; total?: number; page?: number; systems?: SystemRef[]; entities?: EntityRef[]}) => {
                 this.systems = data.systems || [];
                 this.entities = data.entities || [];
-                this.grid.setRows(data.records || []);
-                this.applyEntityFromUrl();
+
+                return {rows: data.records || [], total: Number(data.total) || 0, page: data.page};
             })
-            .catch(() => messenger.notificationFlashMessage('error', __('aaxis.ontology.data_view.load_error')))
-            .finally(() => this.setBusy(false));
+            .catch((error: unknown) => {
+                messenger.notificationFlashMessage('error', __('aaxis.ontology.data_view.load_error'));
+                throw error;
+            })
+            .finally(() => {
+                this.pending--;
+                if (this.pending === 0) {
+                    this.setBusy(false);
+                }
+            });
     }
 
     /**
      * Honours `?entity=<name>` (the Entities page's "View data" action links here) by pre-applying
      * it as the entity column's filter, so the deep link lands on that entity's records with the
-     * filter visible and clearable like any other. Applied once, after the first load — it seeds the
-     * view rather than pinning it, so Refresh doesn't re-impose a filter the user cleared.
+     * filter visible and clearable like any other. Set BEFORE the grid mounts, so the very first
+     * page request is already the filtered one; the parameter leaves the URL (the grid keeps its
+     * own `f.entity`), so a refresh never re-imposes a filter the user cleared.
      */
     private applyEntityFromUrl(): void {
-        if (this.entityFilterApplied) {
-            return;
-        }
-        this.entityFilterApplied = true;
         const entity = takeQueryParam('entity');
         if (entity !== null) {
             this.grid.setFilter('entity', {operator: 'equals', value: entity});

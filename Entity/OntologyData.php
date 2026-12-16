@@ -17,7 +17,8 @@ use Oro\Bundle\EntityConfigBundle\Metadata\Attribute\Config;
 #[ORM\Table(name: 'aaxis_ontology_data')]
 #[ORM\Index(columns: ['entity_id'], name: 'aaxis_ontology_data_entity_idx')]
 #[ORM\Index(columns: ['unique_id'], name: 'aaxis_ontology_data_unique_id_idx')]
-#[ORM\Index(columns: ['updated_at'], name: 'aaxis_ontology_data_updated_at_idx')]
+#[ORM\Index(columns: ['updated_at', 'id'], name: 'aaxis_ontology_data_updated_idx')]
+#[ORM\Index(columns: ['entity_id', 'updated_at', 'id'], name: 'aaxis_ontology_data_entity_updated_idx')]
 #[ORM\UniqueConstraint(name: 'aaxis_ontology_data_entity_uid_uidx', columns: ['entity_id', 'unique_id'])]
 #[Config(
     defaultValues: [

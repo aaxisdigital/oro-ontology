@@ -9,10 +9,20 @@ import {vi} from 'vitest';
  *   vi.mock('aaxiscommon/js/app/widgets/data-grid', async () => (await import('../../helpers/page-mocks')).dataGridModule());
  */
 
+/** The first-page query a remote grid asks with on mount (DataGrid's defaults). */
+export const FIRST_PAGE_QUERY = {page: 1, pageSize: 25, sort: null, filters: []};
+
 export class FakeGrid {
     static instances: FakeGrid[] = [];
 
-    mount = vi.fn();
+    /** Remote mode (options.source): the last page request, settled (a rejection is swallowed). */
+    lastPage: Promise<any> | null = null;
+
+    // Like the real grid, a REMOTE one asks for the first page on mount and again on reload().
+    mount = vi.fn(() => {
+        void this.request(FIRST_PAGE_QUERY);
+    });
+    reload = vi.fn(() => this.request(FIRST_PAGE_QUERY) ?? Promise.resolve());
     setRows = vi.fn();
     setFilter = vi.fn();
     toggleColumnSettings = vi.fn();
@@ -20,6 +30,16 @@ export class FakeGrid {
 
     constructor(public options: any) {
         FakeGrid.instances.push(this);
+    }
+
+    /** Asks the remote source for a page; null for a client-side grid. */
+    request(query: any): Promise<any> | null {
+        if (!this.options.source) {
+            return null;
+        }
+        this.lastPage = this.options.source(query).catch(() => undefined);
+
+        return this.lastPage;
     }
 
     /** The column definition with the given key. */

@@ -318,10 +318,44 @@ page is the exception — it uses a normal Oro datagrid + server-side CRUD.
 
 - **No payload column** (removed 2026-11-18): the grid lists system, entity, unique id (+ hidden
   uuid/version) and updated; the record CONTENT is read through the per-row **Versions** action
-  (full JSON, diff, search). The list endpoint still ships `payload` — the Update action preloads
+  (full JSON, diff, search). The page's rows still carry `payload` — the Update action preloads
   it into the Add Data modal.
+- **PAGED ON THE SERVER** (2026-12-16 — it was "super slow": the list shipped EVERY record with its
+  payload and paged in the browser; on braskem7's 264k records that was a 305 MB answer, 2.5 GB
+  of PHP memory and ~9s in the action alone, before the browser parsed it and re-sorted 264k
+  rows on every page change). The grid runs in oro-common DataGrid's REMOTE mode (`source`):
+  `fetchPage()` sends its `GridQuery` (page, page size, sort, filters; a datetime filter as the
+  UTC interval of the local minute/day) as JSON in `GET /data-view/api/list?q=` and gets
+  `{records, total, page, systems, entities}` — ONE page. Server: `Manager/DataViewQuery` (pure:
+  `parse()` normalizes leniently — unknown columns/operators dropped, page size ≤ 200; `condition()`
+  / `orderBy()` render bound SQL; `matches()` / `compare()` are the PHP mirror) and
+  `Manager/DataViewLister` (runs it). Steps: system/entity NAME filters → entity ids on the small
+  entity table, then `count(*)` and `ORDER BY … LIMIT/OFFSET` on `aaxis_ontology_data d` with
+  `d.entity_id IN (…)` (joins only when SORTING by a name), then the page's payloads by id —
+  never in the page query, or PostgreSQL computes `payload::text` for every row the OFFSET skips or
+  the sort weighs (630ms → 20ms for a deep page). Payloads are PostgreSQL's own JSON text (exact
+  numbers; the Update form re-indents textually). A page past the end serves the last one (the
+  answer's `page`). Sort ties follow the default order (`updated_at DESC, id DESC`), as the
+  client's stable sort did. Text sorts IGNORE CASE (`ORDER BY lower(…)`) like the client did —
+  and so they look the same everywhere: braskem7's Alpine (musl) PostgreSQL collates en_US like
+  plain bytes, which put "ListSummary" before "classification-of-batch" (the client's natural
+  "item2 < item10" order is gone, though). Operators keep the client's meaning (text ignores
+  case — `strpos` / `left()` / `right()`, no LIKE, so nothing to escape; a non-number number
+  filter filters nothing; an unreadable date matches nothing). BUCKET-backed entities
+  (`EntityStorage`) are listed from the bucket (GETs, as before), filtered in PHP and MERGED with
+  the table's first page × size rows; that path orders the lowercased text BY BYTE
+  (`COLLATE "C"` = strcmp of mb_strtolower) so both sides agree.
+  INDEXES (v1_22, `Migrations/Schema/DataTableIndexes`, installer at v1_22): `(updated_at, id)`
+  REPLACES `(updated_at)` — batch writes stamp thousands of records with the same SECOND, and
+  sorting each such group by id cost 53ms per page of a big entity (0.05ms now) —
+  `(entity_id, updated_at, id)` and the EXPRESSION index `lower(unique_id)` (raw SQL — Doctrine
+  cannot describe it, and the mapping does not; serves Unique Id equals, 97ms → 0.7ms, and the
+  Unique Id sort). Validated on braskem7: 30 query shapes gave the same totals, pages and row
+  order as a full-table PHP pass, all under 200ms (most under 25ms); the action answers a page in
+  30-70ms (73 MB peak, vs 9s / 2.5 GB / 305 MB before).
 - **Cross-page deep links** follow one pattern: source grid action → `routing.generate(<page route>)`
-  + a `?<key>=<name>` query → target page calls `grid.setFilter()` once after its first load.
+  + a `?<key>=<name>` query → target page calls `grid.setFilter()` once after its first load
+  (the server-paged Data View: before its grid mounts).
   Systems → Entities uses `?system=` (filters `systemName`); Entities → Data View uses `?entity=`;
   Flows → Events uses `?flow=<flow name>` (filters `flowName`, equals — the Flows grid's "View
   events" action, `fa-external-link` like the Events page's own "View flow"; 2026-11-25, which
@@ -346,8 +380,9 @@ page is the exception — it uses a normal Oro datagrid + server-side CRUD.
   `entity` column filter via the widget's `setFilter()`. It passes the entity **`name`**, not
   `displayName` or the id, because that is exactly what the Data View's `entity` column holds
   (`OntologyDataController` serializes `getEntity()?->getName()`); the filter is a plain `equals`, so
-  the user can see and clear it. Applied **once** after the first load (`entityFilterApplied`) — it
-  seeds the view rather than pinning it, so Refresh won't re-impose a filter the user cleared.
+  the user can see and clear it. Set BEFORE the grid mounts (remote mode: the very first page
+  request is already the filtered one); `takeQueryParam()` drops `?entity=`, so Refresh — and a
+  page reload — won't re-impose a filter the user cleared.
 - **Version dialog** (`renderVersions`): the picker is an **editable text box holding only the
   current selection**, not a `<select>` of every version — the option list would grow without bound
   with a record's history. Jumping is done by typing a version number (a leading `v` is tolerated) or
