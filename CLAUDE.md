@@ -1915,17 +1915,32 @@ row — label left; optional host `$tools`, the FORMAT WAND and the pure-text/DW
 right-aligned over the textarea. The wand (2026-11-24, `data-role="dwl-format"`, the Data View's
 fa-magic glyph, `format: false` leaves it out) runs `formatDwl()` — object literals with several
 entries one entry per line, lists too when long (> 60 chars) or holding objects, never inside
-strings/comments/parentheses, existing line breaks kept, then `prettyPrintDwl`; idempotent — and
-fires `input` (live red-field repaint). It is disabled in plain-text mode and while the host
+strings/comments/parentheses, existing line breaks kept (a line it splits keeps its original
+column as padding, so the lines continuing it stay put relative to it), then `prettyPrintDwl`;
+idempotent. It writes through `widgets/text-edit.ts` `replaceTextUndoably()` (2026-12-16): select
+all + `execCommand('insertText')`, the one way into the browser's UNDO history — `.val()` bypassed
+it, so after "paste, then wand" the first Cmd+Z undid the PASTE (verified in Chrome: Cmd+Z now
+restores the pasted text, then the original; redo works). Falls back to setting the value (jsdom,
+a refusing browser); the caret keeps its place in the code (same count of non-blank characters
+before it) and the scroll position stays; `input` fires either way (live red-field repaint). The
+Data View's Add Data format wand uses the same helper. It is disabled in plain-text mode and while the host
 disables the textarea (hosts that do so trigger `aaxis:dwl-sync` on it, e.g. the HTTP Request body).
 A `fixed` (always-DWL) field shows the switch too, ON and LOCKED (`.is-locked`, title
 `dwl_fixed_title`), so every DWL textarea reads the same: wand, then switch
 (`.aaxis-dwl-field__*` block; switch visuals reused from the flow editor's small switch) — the
 textarea (each host brings its sizing via `editorClass`) and the behavior: whenever DWL mode is
 active (toggle turned on, opening with it on, or `fixed`) the content is pretty-printed via
-`prettyPrintDwl()` (re-indents each line to its brace/bracket/paren depth, 2 spaces per level;
-string/comment contents never count) and shown with code styling (`__textarea--code`, spellcheck
-off). Users: the connector Body content, the writer's Content (compact settings textarea — ALWAYS
+`prettyPrintDwl()` and shown with code styling (`__textarea--code`, spellcheck
+off). `prettyPrintDwl` (2 spaces per level, only leading/trailing whitespace changes; reworked
+2026-12-16 — it used to set EVERY line to its bracket depth, which flattened each `if … else`
+branch onto its condition's level): where the STRUCTURE decides, it decides — an entry (the line
+after an opener or a comma) sits one level inside the line holding the bracket, a line starting
+with closers at that opener line's level, header directives and `---` at the margin (before the
+`---` only); every OTHER line continues the expression above it (a branch, `else`, the value
+after `var x =`, the next `map` of a chain) and keeps its indentation RELATIVE to the first line
+of that expression, so pasted code re-bases without losing its layout. Strings (incl. backticks)
+and `//` / `/* */` comments (across lines too) never count; comment-only lines leave the state
+alone; a tab is one level. Users: the connector Body content, the writer's Content (compact settings textarea — ALWAYS
 a textarea so toggling changes no visuals), the transform's code (`fixed`: always-DWL, switch
 locked ON) and the Entities DWL playground's script pane (`fixed`, with the limit/Run tools passed
 as `$tools`, so the script pretty-prints on open too). Config flags `body_dwl` / `content_dwl` (lenient-absent bools in

@@ -9,6 +9,7 @@ import DataGrid, {type GridPage, type GridQuery} from 'aaxiscommon/js/app/widget
 import Dialog from 'aaxiscommon/js/app/widgets/dialog';
 import {apiFetch, bindGridToolbar, formatDateTime, setRefreshBusy, takeQueryParam} from './component-support';
 import {escapeHtml, highlightJson, isPlainObject, pruneToDiff, renderVersionDiffHtml} from '../widgets/json-diff';
+import {replaceTextUndoably} from '../widgets/text-edit';
 
 /**
  * The versions dialog's "Wrap lines" choice — a viewing preference shared by every record and
@@ -846,14 +847,17 @@ class OntologyDataViewComponent extends BaseComponent {
             this.$addPayloadError.text(this.invalidPayloadMessage(format));
             return;
         }
+        let formatted = raw;
         if (format === 'json') {
             // Textual re-indent: never round-trips numbers through JS floats (see reindentJson).
-            this.$addPayload.val(this.prettyJsonOrRaw(raw));
+            formatted = this.prettyJsonOrRaw(raw);
         } else if (format === 'xml') {
-            this.$addPayload.val(this.prettyXml(raw));
+            formatted = this.prettyXml(raw);
         } else if (format === 'csv') {
-            this.$addPayload.val(raw.split(/\r\n|\r|\n/).filter(l => l.trim() !== '').join('\n'));
+            formatted = raw.split(/\r\n|\r|\n/).filter(l => l.trim() !== '').join('\n');
         }
+        // Through the browser's undo history: Cmd/Ctrl+Z takes the formatting back.
+        replaceTextUndoably(this.$addPayload[0], formatted);
     }
 
     /** Enables Submit only when an entity is selected and the payload is valid. */

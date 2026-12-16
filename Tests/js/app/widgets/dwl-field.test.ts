@@ -39,6 +39,58 @@ describe('prettyPrintDwl', () => {
     it('leaves an empty string alone', () => {
         expect(prettyPrintDwl('')).toBe('');
     });
+
+    // A reported case: the branches lost their indentation (brackets alone say nothing about them).
+    const BRANCHES = [
+        "if (dt == 'orders')",
+        '  { uniqueid: content.orders.headerData.VBAK_VBELN[0] }',
+        "else if (dt == 'invoice')",
+        "  {uniqueid: content.invoiceData[0].VBFA_VBELV ++ ':' ++ content.invoiceData[0].VBRP_VBELN}",
+        "else if (dt == 'delivery')",
+        "  { uniqueid: (content.itemDataDelivery[0].LIPS_VGBEL ++ ':' ++ content.itemDataDeliveryHeader.LIKP_VBELN[0])  default null }  ",
+        'else',
+        '  null'
+    ].join('\n');
+
+    it('keeps the indentation of lines that continue an expression — if / else branches', () => {
+        expect(prettyPrintDwl(BRANCHES)).toBe(BRANCHES.replace(/ +$/gm, ''));
+        expect(prettyPrintDwl('%dw 2.0\noutput application/json\n---\n' + BRANCHES)).toBe(
+            '%dw 2.0\noutput application/json\n---\n' + BRANCHES.replace(/ +$/gm, '')
+        );
+    });
+
+    it('measures a continuation from the first line of its expression, wherever that one moves', () => {
+        const pasted = BRANCHES.split('\n').map(line => '      ' + line).join('\n');
+
+        expect(prettyPrintDwl(pasted)).toBe(BRANCHES.replace(/ +$/gm, ''));
+        expect(prettyPrintDwl('{\n      a: if (x)\n           1\n         else\n           2,\n b: 3\n}')).toBe(
+            '{\n  a: if (x)\n       1\n     else\n       2,\n  b: 3\n}'
+        );
+        expect(prettyPrintDwl('if (a)\nelse')).toBe('if (a)\nelse');
+    });
+
+    it('puts header directives and --- at the margin; their own continuations keep their offset', () => {
+        expect(prettyPrintDwl('  %dw 2.0\n  var x =\n      1\n  fun f(a) =\n    a + 1\n  ---\n  f(x)\n    map $')).toBe(
+            '%dw 2.0\nvar x =\n    1\nfun f(a) =\n  a + 1\n---\nf(x)\n  map $'
+        );
+    });
+
+    it('lets a line continuing inside a bracket opened on the line above keep its offset', () => {
+        expect(prettyPrintDwl('{\n    total: (a ++\n              b)\n}')).toBe('{\n  total: (a ++\n            b)\n}');
+    });
+
+    it('skips block comments, also across lines, and lets comment-only lines change nothing', () => {
+        expect(prettyPrintDwl('{\n/* a { [\n   still comment */ a: 1,\n// b: {\nb: 2\n}')).toBe(
+            '{\n  /* a { [\n     still comment */ a: 1,\n  // b: {\n  b: 2\n}'
+        );
+        expect(prettyPrintDwl('f(/* ( */ 1)\nx')).toBe('f(/* ( */ 1)\nx');
+        expect(prettyPrintDwl('{\n/*\n  { a\n    [ b\n*/\na: 1\n}')).toBe('{\n  /*\n    { a\n      [ b\n  */\n  a: 1\n}');
+    });
+
+    it('counts a tab as one level of the original indentation, and skips backtick strings', () => {
+        expect(prettyPrintDwl('if (a)\n\tb\nelse\n\t\tc')).toBe('if (a)\n  b\nelse\n    c');
+        expect(prettyPrintDwl('{\na: `}{`,\nb: 1\n}')).toBe('{\n  a: `}{`,\n  b: 1\n}');
+    });
 });
 
 describe('createDwlField', () => {
@@ -161,6 +213,14 @@ describe('formatDwl', () => {
         expect(once).toBe('%dw 2.0\noutput application/json\n---\n{\n  a: 1,\n  b: [1, 2],\n  c: 3\n}');
         expect(formatDwl(once)).toBe(once);
     });
+
+    it('keeps the if / else layout, and continuations of a line it splits stay put relative to it', () => {
+        const code = "if (x)\n  {a: 1}\nelse\n  {\n    id: o.id, total: (o.a ++\n                        o.b)\n  }";
+
+        // "total:" stood at column 14 and "o.b)" at 24: ten past it, wherever "total:" goes.
+        expect(formatDwl(code)).toBe("if (x)\n  {a: 1}\nelse\n  {\n    id: o.id,\n    total: (o.a ++\n              o.b)\n  }");
+        expect(formatDwl(formatDwl(code))).toBe(formatDwl(code));
+    });
 });
 
 describe('createDwlField format wand', () => {
@@ -176,6 +236,26 @@ describe('createDwlField format wand', () => {
 
         expect(field.value()).toBe('{\n  a: 1,\n  b: 2\n}');
         expect(onInput).toHaveBeenCalled();
+    });
+
+    it('formats through the browser\'s editing, so Cmd/Ctrl+Z takes the formatting back', () => {
+        const field = createDwlField({label: 'Code', value: '{a: 1, b: 2}', dwl: true});
+        document.body.appendChild(field.$el[0]);
+        const exec = vi.fn((_command: string, _ui: boolean, text: string) => {
+            field.$textarea[0].value = text;
+
+            return true;
+        });
+        (document as any).execCommand = exec;
+        try {
+            field.$el.find('[data-role="dwl-format"]').trigger('click');
+        } finally {
+            delete (document as any).execCommand;
+            field.$el.remove();
+        }
+
+        expect(exec).toHaveBeenCalledWith('insertText', false, '{\n  a: 1,\n  b: 2\n}');
+        expect(field.value()).toBe('{\n  a: 1,\n  b: 2\n}');
     });
 
     it('is disabled in plain-text mode and while the host disables the field', () => {

@@ -1,6 +1,7 @@
 import $ from 'jquery';
 import __ from 'orotranslation/js/translator';
 import {highlightDwl} from './dwl-highlight';
+import {replaceTextUndoably} from './text-edit';
 
 export interface DwlFieldOptions {
     /** Already-translated title shown on the row above the textarea. */
@@ -31,40 +32,158 @@ export interface DwlField {
     isDwl: () => boolean;
 }
 
+/** One indentation level of formatted DWL. */
+const INDENT = 2;
+
+/** Header directives: each starts a line of its own at the left margin (before `---`). */
+const HEADER_LINE = /^(%dw\b|output\b|input\b|import\b|var\b|fun\b|type\b|ns\b|---)/;
+
+/** An open bracket while re-indenting: the indentation of its line, and its current entry. */
+interface IndentGroup {
+    /** Indentation of the line holding the opener; its entries sit one level deeper. */
+    base: number;
+    /** Where the entry being read started: its new indentation and the one it had. */
+    entryIndent: number;
+    entryOrig: number;
+}
+
+/** What one line's scan leaves for the next: the last character of code, and an open comment. */
+interface LineScan {
+    last: string | null;
+    inBlock: boolean;
+}
+
+/** A line's own indentation, a tab counting as one level. */
+function indentWidth(raw: string): number {
+    let width = 0;
+    for (const ch of raw) {
+        if (ch === ' ') {
+            width++;
+        } else if (ch === '\t') {
+            width += INDENT;
+        } else {
+            break;
+        }
+    }
+
+    return width;
+}
+
+/** Index just past the string literal opening at `at` (or the end of the line). */
+function stringEnd(line: string, at: number): number {
+    let i = at + 1;
+    while (i < line.length && line[i] !== line[at]) {
+        i += line[i] === '\\' ? 2 : 1;
+    }
+
+    return i + 1;
+}
+
 /**
- * Pretty-prints DWL code by re-indenting each line to its brace/bracket/paren depth (2 spaces per
- * level). Line structure is kept — only leading whitespace changes — and characters inside
- * strings or after a // comment never count as delimiters.
+ * Walks one (trimmed) line: brackets open and close groups — each new group based at the line's
+ * new `indent`, its first entry measured from this line (`orig` = the indentation it had) until
+ * a later line starts an entry — while strings and comments are skipped (a block comment may run
+ * on into the next lines).
+ */
+function scanLine(line: string, indent: number, orig: number, stack: IndentGroup[], inBlock: boolean): LineScan {
+    let last: string | null = null;
+    let i = 0;
+    if (inBlock) {
+        const close = line.indexOf('*/');
+        if (close < 0) {
+            return {last, inBlock: true};
+        }
+        i = close + 2;
+    }
+    while (i < line.length) {
+        const ch = line[i];
+        if (ch === '/' && line[i + 1] === '/') {
+            break;
+        }
+        if (ch === '/' && line[i + 1] === '*') {
+            const close = line.indexOf('*/', i + 2);
+            if (close < 0) {
+                return {last, inBlock: true};
+            }
+            i = close + 2;
+        } else if (ch === '"' || ch === "'" || ch === '`') {
+            last = ch;
+            i = stringEnd(line, i);
+        } else {
+            if ('{[('.includes(ch)) {
+                stack.push({base: indent, entryIndent: indent, entryOrig: orig});
+            } else if ('}])'.includes(ch)) {
+                stack.pop();
+            }
+            if (ch !== ' ' && ch !== '\t') {
+                last = ch;
+            }
+            i++;
+        }
+    }
+
+    return {last, inBlock: false};
+}
+
+/**
+ * Re-indents DWL code, two spaces per level, keeping its lines (only leading whitespace changes;
+ * trailing whitespace goes). Where the STRUCTURE says where a line goes, it goes there: an entry
+ * of an object, list or argument list — the line after an opener or a comma — sits one level
+ * inside the line that opened the bracket, a line starting with closers at that opener line's
+ * level, a header directive (and `---`) at the left margin. Every other line CONTINUES the
+ * expression of the line before it — an `if`'s branch, `else`, the value after `var x =`, the
+ * next `map` of a chain — and keeps the indentation it had relative to the first line of that
+ * expression: brackets alone cannot tell how such a line was meant to be indented (they once
+ * flattened every `if … else` branch to its condition's level). Characters inside strings and
+ * comments never count as brackets. Re-indenting re-indented code changes nothing.
  */
 export function prettyPrintDwl(code: string): string {
-    let depth = 0;
+    const top: IndentGroup = {base: -INDENT, entryIndent: 0, entryOrig: 0};
+    const stack: IndentGroup[] = [];
+    // The next line of code starts an entry (after an opener or a comma, and at the very start).
+    let entryNext = true;
+    let inBlock = false;
+    let headerDone = false;
+
     return code.split('\n').map(raw => {
         const line = raw.trim();
-        const leadingClosers = (/^[)\]}]+/.exec(line) || [''])[0].length;
-        const indented = line === '' ? '' : '  '.repeat(Math.max(0, depth - leadingClosers)) + line;
-        let str: string | null = null;
-        for (let i = 0; i < line.length; i++) {
-            const ch = line[i];
-            if (str !== null) {
-                if (ch === '\\') {
-                    i++;
-                } else if (ch === str) {
-                    str = null;
-                }
-                continue;
-            }
-            if (ch === '"' || ch === "'") {
-                str = ch;
-            } else if (ch === '/' && line[i + 1] === '/') {
-                break;
-            } else if (ch === '{' || ch === '[' || ch === '(') {
-                depth++;
-            } else if (ch === '}' || ch === ']' || ch === ')') {
-                depth = Math.max(0, depth - 1);
-            }
+        if (line === '') {
+            return '';
         }
-        return indented;
+        const orig = indentWidth(raw);
+        const group = stack[stack.length - 1] ?? top;
+        const closers = inBlock ? 0 : (/^[)\]}]+/.exec(line) || [''])[0].length;
+        const header = !inBlock && stack.length === 0 && !headerDone && HEADER_LINE.test(line);
+        let indent: number;
+        if (closers > 0) {
+            // At the level of the line that opened the outermost bracket it closes.
+            indent = Math.max(0, (stack[stack.length - closers] ?? top).base);
+        } else if (inBlock || (!entryNext && !header)) {
+            indent = group.entryIndent + Math.max(0, orig - group.entryOrig);
+        } else {
+            indent = header || group === top ? 0 : group.base + INDENT;
+            group.entryIndent = indent;
+            group.entryOrig = orig;
+        }
+
+        const scan = scanLine(line, indent, orig, stack, inBlock);
+        inBlock = scan.inBlock;
+        if (scan.last !== null) {
+            // A comment-only line leaves the state to the code around it.
+            entryNext = '{[(,'.includes(scan.last);
+        }
+        if (line === '---' && stack.length === 0) {
+            headerDone = true;
+            entryNext = true;
+        }
+
+        return ' '.repeat(indent) + line;
     }).join('\n');
+}
+
+/** The column of `at` in its line, a tab counting as one level (as {@see indentWidth} does). */
+function columnAt(code: string, at: number): number {
+    return indentWidth(code.slice(code.lastIndexOf('\n', at - 1) + 1, at).replace(/[^\t]/g, ' '));
 }
 
 /** Object literals break when they have several entries; lists only past this length or holding objects. */
@@ -156,7 +275,9 @@ export function formatDwl(code: string): string {
             }
             const trailingComment = code[j] === '/' && code[j + 1] === '/';
             if (j < n && code[j] !== '\n' && !trailingComment && !breakBefore.has(j)) {
-                out += '\n';
+                // The new line starts where the text stood: lines continuing it below keep
+                // their indentation relative to it ({@see prettyPrintDwl}).
+                out += '\n' + ' '.repeat(columnAt(code, j));
                 i = j - 1;
             }
         }
@@ -301,7 +422,9 @@ export default function createDwlField(options: DwlFieldOptions): DwlField {
         }).append($('<span/>', {'class': 'fa fa-magic', 'aria-hidden': 'true'}));
         $wand.on('click', (e: any) => {
             e.preventDefault();
-            $textarea.val(formatDwl(String($textarea.val() || ''))).trigger('input');
+            // Through the browser's undo history: Cmd/Ctrl+Z takes the formatting back.
+            const textarea = $textarea[0] as HTMLTextAreaElement;
+            replaceTextUndoably(textarea, formatDwl(textarea.value));
         });
         const syncWand = (): void => {
             $wand.prop('disabled', !isDwl() || Boolean($textarea.prop('disabled')));
