@@ -22,6 +22,7 @@ use Aaxis\Bundle\OntologyBundle\Dwl\Language\Ast\IndexAccess;
 use Aaxis\Bundle\OntologyBundle\Dwl\Language\Ast\InfixFunctionCall;
 use Aaxis\Bundle\OntologyBundle\Dwl\Language\Ast\InputDirective;
 use Aaxis\Bundle\OntologyBundle\Dwl\Language\Ast\LambdaExpression;
+use Aaxis\Bundle\OntologyBundle\Dwl\Language\Ast\MatchCase;
 use Aaxis\Bundle\OntologyBundle\Dwl\Language\Ast\MatchExpression;
 use Aaxis\Bundle\OntologyBundle\Dwl\Language\Ast\MemberAccess;
 use Aaxis\Bundle\OntologyBundle\Dwl\Language\Ast\ModuleRef;
@@ -278,6 +279,10 @@ class Evaluator
     private function evalBinaryOp(BinaryOp $node): Value
     {
         $left = $this->eval($node->left);
+        if ($node->operator === 'is') {
+            // The right side NAMES a type (`x is String`); it is never a value to evaluate.
+            return Value::boolean($this->isOfType($left, $node->right instanceof Identifier ? $node->right->name : ''));
+        }
         $right = $this->eval($node->right);
 
         return match ($node->operator) {
@@ -297,7 +302,6 @@ class Evaluator
             '<=' => Value::boolean(Value::compare($left, $right) <= 0),
             'and' => Value::boolean($left->isTruthy() && $right->isTruthy()),
             'or' => Value::boolean($left->isTruthy() || $right->isTruthy()),
-            'is' => $this->evalIsType($left, $right),
             default => throw new RuntimeException("Unknown operator: {$node->operator}"),
         };
     }
@@ -494,20 +498,30 @@ class Evaluator
         return true;
     }
 
-    private function evalIsType(Value $left, Value $right): Value
+    /** Whether a value is of the named DataWeave type (`is String`, `case is Number`…); unknown names never match. */
+    private function isOfType(Value $value, string $typeName): bool
     {
-        $typeName = $right instanceof Value ? $this->toString($right) : '';
-        $matches = match (strtolower($typeName)) {
-            'string' => $left->type === ValueType::String,
-            'number' => $left->type === ValueType::Number,
-            'boolean' => $left->type === ValueType::Boolean,
-            'null' => $left->type === ValueType::Null,
-            'array' => $left->type === ValueType::Array,
-            'object' => $left->type === ValueType::Object,
-            'regex' => $left->type === ValueType::Regex,
+        $temporalKind = $value->type === ValueType::DateTime ? ($value->attributes['kind'] ?? 'datetime') : null;
+
+        return match (strtolower($typeName)) {
+            'any' => true,
+            'string' => $value->type === ValueType::String,
+            'number' => $value->type === ValueType::Number,
+            'boolean' => $value->type === ValueType::Boolean,
+            'null' => $value->type === ValueType::Null,
+            'array' => $value->type === ValueType::Array,
+            'object' => $value->type === ValueType::Object,
+            'regex' => $value->type === ValueType::Regex,
+            'function' => $value->type === ValueType::Function,
+            'binary' => $value->type === ValueType::Binary,
+            'period' => $value->type === ValueType::Period,
+            'date' => $value->type === ValueType::Date || $temporalKind === 'date',
+            'datetime' => $temporalKind === 'datetime',
+            'localdatetime' => $temporalKind === 'local_datetime',
+            'time' => $temporalKind === 'time',
+            'localtime' => $temporalKind === 'localtime',
             default => false,
         };
-        return Value::boolean($matches);
     }
 
     private function evalUnaryOp(UnaryOp $node): Value
@@ -819,7 +833,8 @@ class Evaluator
     {
         $rightVal = $this->eval($right);
         if ($rightVal->type === ValueType::Regex) {
-            return Value::boolean((bool) preg_match('/^' . $rightVal->data . '$/', $this->toString($left)));
+            // The WHOLE string must match; the group keeps an alternation (a|b) inside the anchors.
+            return Value::boolean((bool) preg_match('/^(?:' . $rightVal->data . ')$/', $this->toString($left)));
         }
         return Value::boolean(false);
     }
@@ -1306,19 +1321,66 @@ class Evaluator
         throw new RuntimeException("Cannot resolve {$node->module}::{$node->member}");
     }
 
+    /** `value match { … }`: the FIRST case that matches wins; no match (and no else) = null. */
     private function evalMatch(MatchExpression $node): Value
     {
         $value = $this->eval($node->value);
         foreach ($node->cases as $case) {
-            if ($case->isDefault) {
-                return $this->eval($case->body);
-            }
-            $pattern = $this->eval($case->pattern);
-            if ($this->isEqual($value, $pattern)) {
-                return $this->eval($case->body);
+            $bindings = $this->matchCase($case, $value);
+            if ($bindings !== null) {
+                return $this->evalWithBindings($case->body, $bindings);
             }
         }
         return Value::null();
+    }
+
+    /** @return array<string, Value>|null the names the case binds, or null when it does not match */
+    private function matchCase(MatchCase $case, Value $value): ?array
+    {
+        $bound = $case->binding !== null ? [$case->binding => $value] : [];
+
+        return match (true) {
+            $case->isDefault => [],
+            $case->kind === MatchCase::KIND_GUARD => $this->evalWithBindings($case->guard, $bound)->isTruthy() ? $bound : null,
+            $case->kind === MatchCase::KIND_TYPE => $this->isOfType($value, $case->pattern->name) ? $bound : null,
+            $case->kind === MatchCase::KIND_REGEX => $this->matchRegexCase($case, $value),
+            default => $this->isEqual($value, $this->eval($case->pattern)) ? $bound : null,
+        };
+    }
+
+    /** A String matching the WHOLE regex; the binding (if any) receives [whole match, groups…]. */
+    private function matchRegexCase(MatchCase $case, Value $value): ?array
+    {
+        $regex = $this->eval($case->pattern);
+        if ($value->type !== ValueType::String || $regex->type !== ValueType::Regex) {
+            return null;
+        }
+        if (preg_match('/^(?:' . $regex->data . ')$/', $value->data, $groups) !== 1) {
+            return null;
+        }
+
+        return $case->binding !== null
+            ? [$case->binding => Value::array(array_map(static fn (string $g): Value => Value::string($g), $groups))]
+            : [];
+    }
+
+    /** @param array<string, Value> $bindings visible only while $node is evaluated */
+    private function evalWithBindings(Node $node, array $bindings): Value
+    {
+        if ($bindings === []) {
+            return $this->eval($node);
+        }
+        $local = $this->env->child();
+        foreach ($bindings as $name => $bound) {
+            $local->define($name, $bound);
+        }
+        $savedEnv = $this->env;
+        $this->env = $local;
+        try {
+            return $this->eval($node);
+        } finally {
+            $this->env = $savedEnv;
+        }
     }
 
     // === Type conversion helpers ===

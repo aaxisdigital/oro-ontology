@@ -410,7 +410,8 @@ class DwlTransformerTest extends TestCase
             'bad object key' => ['{1: 2}', ParserException::class, 'Expected object key at line 1, column 2'],
             'bad directive' => ["var 1 = 2\n---\n1", ParserException::class, "Expected IDENTIFIER but got NUMBER '1'"],
             'bad do directive' => ['do { 1 --- 2 }', ParserException::class, "Unexpected token NUMBER '1'"],
-            'regex after an identifier' => ["'abc' match /b/", ParserException::class, "Unexpected token DIVIDE '/'"],
+            // Only `match`/`matches` open a regex after a word (see PatternMatchingTest).
+            'regex after another keyword' => ["'abc' default /b/", ParserException::class, "Unexpected token DIVIDE '/'"],
             'unterminated block comment' => ['/* never closed', ParserException::class, "Unexpected token EOF ''"],
             'undefined variable' => ['nope', RuntimeException::class, "Undefined variable: 'nope' at line 1"],
             'dollar out of scope' => ['$', RuntimeException::class, "Dollar reference '\$' not in scope"],

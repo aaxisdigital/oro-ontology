@@ -348,13 +348,29 @@ class MatchExpression extends Node
     }
 }
 
+/**
+ * One `case` of a match. `kind` says how `pattern` is tested against the matched value:
+ * - value: equal to the evaluated pattern            `case 'orders' ->`, `case s: 'orders' ->`
+ * - guard: `guard` is truthy (pattern unused)          `case n if n > 10 ->`
+ * - type:  of the type `pattern` names (an Identifier) `case is String ->`, `case s is String ->`
+ * - regex: a String matching the WHOLE regex `pattern`  `case matches /\d+/ ->`, `case m matches /(\d+)/ ->`
+ * `binding` (optional) names the matched value inside the guard and the body — for regex cases it
+ * holds the match array instead (whole match, then the groups).
+ */
 class MatchCase
 {
+    public const KIND_VALUE = 'value';
+    public const KIND_GUARD = 'guard';
+    public const KIND_TYPE = 'type';
+    public const KIND_REGEX = 'regex';
+
     public function __construct(
         public readonly ?Node $pattern,
         public readonly Node $body,
         public readonly bool $isDefault = false,
         public readonly ?string $binding = null,
+        public readonly string $kind = self::KIND_VALUE,
+        public readonly ?Node $guard = null,
     ) {}
 }
 

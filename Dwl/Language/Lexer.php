@@ -415,6 +415,12 @@ final class Lexer
             return true;
         }
         $ch = $this->source[$prev];
-        return in_array($ch, ['(', '[', '{', ',', ':', '=', '>', '<', '+', '-', '*', '/', '!', '&', '|', '~', ';'], true);
+        // … or the `match`/`matches` KEYWORD (`s match /(\d+)/`, `case m matches /x/`): a division
+        // needs a value on its left. A longer word (`rematch`) or a selector (`payload.matches`)
+        // does not count. The last 8 characters hold the keyword plus the one before it.
+        $tail = substr($this->source, max(0, $prev - 7), min($prev + 1, 8));
+
+        return in_array($ch, ['(', '[', '{', ',', ':', '=', '>', '<', '+', '-', '*', '/', '!', '&', '|', '~', ';'], true)
+            || preg_match('/(?:^|[^\w.$])match(?:es)?$/', $tail) === 1;
     }
 }

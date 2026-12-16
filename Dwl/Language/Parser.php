@@ -388,8 +388,11 @@ final class Parser
         return match (true) {
             $this->isBinaryOperator($token)
                 => new BinaryOp($left, $token->value, $this->parseRightOperand($opPrec), $token->line, $token->column),
+            // Pattern matching: value match { case … -> … else -> … }. Only a block that OPENS with
+            // `case`/`else` is a case block; any other `{` keeps the plain infix parse below.
+            $this->startsMatchCases($token) => $this->parseMatchCases($left, $token),
             // Infix function call (value functionName value) and the keyword-based infix
-            // operators: default, match
+            // operators: default, match, matches
             $this->isInfixCallToken($token)
                 => new InfixFunctionCall($left, $token->value, $this->parseRightOperand($opPrec), $token->line, $token->column),
             default => $this->parseSelector($left, $token),
@@ -405,7 +408,15 @@ final class Parser
     private function isInfixCallToken(Token $token): bool
     {
         return ($token->type === TokenType::Identifier && $this->isInfixFunction($token->value))
-            || $token->type === TokenType::Default || $token->type === TokenType::Match;
+            || $token->type === TokenType::Default || $token->type === TokenType::Match
+            || $token->type === TokenType::Matches;
+    }
+
+    private function startsMatchCases(Token $token): bool
+    {
+        return $token->type === TokenType::Match
+            && $this->peek()->type === TokenType::LeftBrace
+            && \in_array($this->peek(2)->type, [TokenType::Case, TokenType::Else], true);
     }
 
     private function parseSelector(Node $left, Token $token): ?Node
@@ -474,7 +485,8 @@ final class Parser
     private function parseIsCheck(Node $left, Token $token): BinaryOp
     {
         $this->advance();
-        $typeName = $this->consume(TokenType::Identifier)->value;
+        // `Null` lexes as the null keyword; as a type name it is still just a name.
+        $typeName = ($this->check(TokenType::NullKeyword) ? $this->advance() : $this->consume(TokenType::Identifier))->value;
         return new BinaryOp($left, 'is', new Identifier($typeName, $token->line, $token->column), $token->line, $token->column);
     }
 
@@ -706,37 +718,79 @@ final class Parser
         return new ConditionalExpression($condition, $then, $else, $line, $col);
     }
 
+    /**
+     * The legacy standalone `match { cases }` (no value on the left: it matches null). Kept for
+     * scripts that already use it; DataWeave's form is the infix one, {@see parseMatchCases()}.
+     */
     private function parseMatchExpression(): MatchExpression
     {
-        $line = $this->current()->line;
-        $col = $this->current()->column;
+        return $this->parseMatchCases(new NullLiteral(), $this->current());
+    }
+
+    /** `{ case … -> … , else -> … }` after the `match` keyword, matched against $value. */
+    private function parseMatchCases(Node $value, Token $matchToken): MatchExpression
+    {
         $this->consume(TokenType::Match);
-        // match is used as infix: expr match { cases }
-        // But here we handle standalone match { cases }
         $this->consume(TokenType::LeftBrace);
         $cases = [];
-        while (!$this->check(TokenType::RightBrace)) {
-            if ($this->check(TokenType::Else)) {
-                $this->advance();
-                $this->consume(TokenType::Arrow);
-                $body = $this->parseExpression();
-                $cases[] = new MatchCase(null, $body, true);
-            } else {
-                if ($this->check(TokenType::Case)) {
-                    $this->advance();
-                }
-                // Check for binding: name if/is pattern
-                $pattern = $this->parseExpression();
-                $this->consume(TokenType::Arrow);
-                $body = $this->parseExpression();
-                $cases[] = new MatchCase($pattern, $body);
-            }
+        while (!$this->check(TokenType::RightBrace) && !$this->check(TokenType::EOF)) {
+            $cases[] = $this->parseMatchCase();
             if ($this->check(TokenType::Comma)) {
                 $this->advance();
             }
         }
         $this->consume(TokenType::RightBrace);
-        return new MatchExpression(new NullLiteral(), $cases, $line, $col);
+
+        return new MatchExpression($value, $cases, $matchToken->line, $matchToken->column);
+    }
+
+    private function parseMatchCase(): MatchCase
+    {
+        if ($this->check(TokenType::Else)) {
+            $this->advance();
+            $this->consume(TokenType::Arrow);
+
+            return new MatchCase(null, $this->parseExpression(), true);
+        }
+        if ($this->check(TokenType::Case)) {
+            $this->advance();
+        }
+        [$kind, $binding, $pattern, $guard] = $this->parseCasePattern();
+        $this->consume(TokenType::Arrow);
+
+        return new MatchCase($pattern, $this->parseExpression(), false, $binding, $kind, $guard);
+    }
+
+    /**
+     * The pattern between `case` and `->`: an optional binding name, then `if <guard>`,
+     * `is <Type>`, `matches <regex>`, `: <value>`, or (no binding) a value to compare with.
+     *
+     * @return array{0: string, 1: ?string, 2: ?Node, 3: ?Node} kind, binding, pattern, guard
+     */
+    private function parseCasePattern(): array
+    {
+        $binding = null;
+        $bindingFollowers = [TokenType::If, TokenType::Is, TokenType::Matches, TokenType::Colon];
+        if ($this->check(TokenType::Identifier) && \in_array($this->peek()->type, $bindingFollowers, true)) {
+            $binding = $this->advance()->value;
+        }
+
+        return match (true) {
+            $this->check(TokenType::Is) => [MatchCase::KIND_TYPE, $binding, $this->parseCaseType(), null],
+            $this->check(TokenType::Matches) => [MatchCase::KIND_REGEX, $binding, $this->parseRightOperand(0), null],
+            $binding !== null && $this->check(TokenType::If) => [MatchCase::KIND_GUARD, $binding, null, $this->parseRightOperand(0)],
+            $binding !== null => [MatchCase::KIND_VALUE, $binding, $this->parseRightOperand(0), null], // `name: value`
+            default => [MatchCase::KIND_VALUE, null, $this->parseExpression(), null],
+        };
+    }
+
+    private function parseCaseType(): Identifier
+    {
+        $this->consume(TokenType::Is);
+        // `Null` lexes as the null keyword; as a type name it is still just a name.
+        $type = $this->check(TokenType::NullKeyword) ? $this->advance() : $this->consume(TokenType::Identifier);
+
+        return new Identifier($type->value, $type->line, $type->column);
     }
 
     private function parseDoExpression(): DoExpression
@@ -813,7 +867,7 @@ final class Parser
             TokenType::Or => 1,
             TokenType::And => 2,
             TokenType::Default => 3,
-            TokenType::Match => 3,
+            TokenType::Match, TokenType::Matches => 3,
             TokenType::Identifier => $this->isInfixFunction($token->value) ? 3 : 0,
             TokenType::Equal, TokenType::NotEqual, TokenType::SimilarTo => 5,
             TokenType::Greater, TokenType::GreaterEqual, TokenType::Less, TokenType::LessEqual => 6,
