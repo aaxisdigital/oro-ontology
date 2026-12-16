@@ -1,5 +1,6 @@
 import $ from 'jquery';
 import __ from 'orotranslation/js/translator';
+import {highlightDwl} from './dwl-highlight';
 
 export interface DwlFieldOptions {
     /** Already-translated title shown on the row above the textarea. */
@@ -164,11 +165,97 @@ export function formatDwl(code: string): string {
     return prettyPrintDwl(out);
 }
 
+/** What the colouring layer copies from its textarea, so both lay the text out identically. */
+const MIRRORED_STYLES = [
+    'fontFamily', 'fontSize', 'fontWeight', 'fontStyle', 'lineHeight', 'letterSpacing', 'wordSpacing',
+    'tabSize', 'textIndent', 'whiteSpace', 'overflowWrap', 'wordBreak', 'textAlign',
+    'paddingTop', 'paddingRight', 'paddingBottom', 'paddingLeft',
+    'borderTopWidth', 'borderRightWidth', 'borderBottomWidth', 'borderLeftWidth',
+    'borderTopLeftRadius', 'borderTopRightRadius', 'borderBottomRightRadius', 'borderBottomLeftRadius'
+] as const;
+
+/**
+ * The syntax colouring of a DWL textarea: a layer UNDER it (the textarea's own text and
+ * background turn transparent, its caret, selection and border stay) holding the same text as
+ * coloured spans ({@see highlightDwl}). It mirrors the textarea's box and text styles — measured
+ * from its client area, so a scrollbar never shifts the wrapping — and follows its scrolling and
+ * resizing, every value change (also those a host makes through `.val()`) and the DWL switch.
+ * Pure text mode shows no layer.
+ */
+function attachHighlight($field: any, textarea: HTMLTextAreaElement, isDwl: () => boolean): () => void {
+    const layer = document.createElement('div');
+    layer.className = 'aaxis-dwl-field__highlight';
+    layer.dataset.role = 'dwl-highlight';
+    layer.setAttribute('aria-hidden', 'true');
+    const content = document.createElement('div');
+    content.className = 'aaxis-dwl-field__highlight-text';
+    layer.appendChild(content);
+    $field.prepend(layer);
+
+    const follow = (): void => {
+        content.style.transform = `translate(${-textarea.scrollLeft}px, ${-textarea.scrollTop}px)`;
+    };
+    const place = (): void => {
+        if (layer.hidden || !textarea.isConnected) {
+            return;
+        }
+        const style = window.getComputedStyle(textarea);
+        MIRRORED_STYLES.forEach(name => {
+            (layer.style as any)[name] = style[name];
+        });
+        const borderX = (Number.parseFloat(style.borderLeftWidth) || 0) + (Number.parseFloat(style.borderRightWidth) || 0);
+        const borderY = (Number.parseFloat(style.borderTopWidth) || 0) + (Number.parseFloat(style.borderBottomWidth) || 0);
+        layer.style.top = `${textarea.offsetTop}px`;
+        layer.style.left = `${textarea.offsetLeft}px`;
+        layer.style.width = `${textarea.clientWidth + borderX}px`;
+        layer.style.height = `${textarea.clientHeight + borderY}px`;
+        follow();
+    };
+    const render = (): void => {
+        const on = isDwl();
+        layer.hidden = !on;
+        textarea.classList.toggle('aaxis-dwl-field__textarea--highlighted', on);
+        if (on) {
+            // A trailing newline is an empty last line in the textarea; give it a line here too.
+            const text = textarea.value;
+            content.innerHTML = highlightDwl(text) + (text.endsWith('\n') ? ' ' : '');
+            place();
+        }
+    };
+
+    // Hosts rewrite the code through `.val()` (a template, a followed input name…), which fires
+    // no event: hook the element's value setter so the colours follow every change.
+    const native = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value');
+    if (native?.get && native.set) {
+        Object.defineProperty(textarea, 'value', {
+            configurable: true,
+            get(): string {
+                return native.get!.call(this);
+            },
+            set(value: string): void {
+                native.set!.call(this, value);
+                render();
+            }
+        });
+    }
+    textarea.addEventListener('input', render);
+    textarea.addEventListener('scroll', follow);
+    textarea.addEventListener('focus', place);
+    if (typeof ResizeObserver !== 'undefined') {
+        // The user resizing the textarea, the dialog around it growing, the field appearing.
+        new ResizeObserver(() => place()).observe(textarea);
+    }
+
+    return render;
+}
+
 /**
  * Reusable "text or DWL" field: one component holding the title row — label on the left, host
  * tools and the pure-text/DWL switch always right-aligned over the textarea — plus the textarea
  * itself. Whenever DWL mode is active (switch turned on, or the field opens with it on — `fixed`
- * fields always are), the content is pretty-printed and shown with code styling.
+ * fields always are), the content is pretty-printed, shown with code styling and syntax-coloured
+ * — with brackets that do not pair up, unterminated strings and refused characters marked
+ * ({@see attachHighlight}).
  */
 export default function createDwlField(options: DwlFieldOptions): DwlField {
     const fixed = Boolean(options.fixed);
@@ -181,6 +268,8 @@ export default function createDwlField(options: DwlFieldOptions): DwlField {
         autocomplete: 'off',
         'aria-label': options.label
     });
+    const $el = $('<div/>', {'class': 'aaxis-dwl-field'});
+    const highlight = attachHighlight($el, $textarea[0] as HTMLTextAreaElement, isDwl);
     $textarea.val(options.value); // a textarea's value must be set via .val()
 
     const syncStyle = (): void => {
@@ -192,11 +281,13 @@ export default function createDwlField(options: DwlFieldOptions): DwlField {
         if (isDwl()) {
             $textarea.val(prettyPrintDwl(String($textarea.val() || '')));
         }
+        highlight();
     });
     if (isDwl()) {
         $textarea.val(prettyPrintDwl(String($textarea.val() || '')));
     }
     syncStyle();
+    highlight();
 
     const $right = $('<div/>', {'class': 'aaxis-dwl-field__tools'});
     if (options.$tools) {
@@ -238,7 +329,9 @@ export default function createDwlField(options: DwlFieldOptions): DwlField {
         $('<span/>', {'class': ('aaxis-dwl-field__label ' + (options.labelClass || '')).trim(), text: options.label}),
         $right
     );
-    const $el = $('<div/>', {'class': 'aaxis-dwl-field'}).append($row, $textarea);
+    // The colouring layer is already the field's first child: placed absolutely, out of the flex
+    // flow, and painted under the textarea that follows the title row.
+    $el.append($row, $textarea);
 
     return {$el, $textarea, value: () => String($textarea.val() || ''), isDwl};
 }

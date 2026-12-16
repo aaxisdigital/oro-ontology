@@ -390,6 +390,44 @@ describe('OntologyFlowEditorComponent — simple step settings', () => {
         expect(tile('shape').classList.contains('is-config-invalid')).toBe(false);
     });
 
+    it('lets the DWL transform\'s code resize both ways, the popup following it sideways', () => {
+        const callbacks: Array<{callback: () => void; target: Element}> = [];
+        vi.stubGlobal('ResizeObserver', class {
+            constructor(private readonly callback: () => void) {}
+            observe(target: Element): void {
+                callbacks.push({callback: this.callback, target});
+            }
+        });
+        editorWith(st('d', 'dwl_transform', 'shape', 300, 0, {code: 'payload', destination: 'out'}));
+        openSettings('shape');
+        const panel = $('.aaxis-flow-editor__settings')[0] as HTMLElement;
+        const textarea = dwlTextarea('dwl_code_label')[0] as HTMLTextAreaElement;
+        expect(textarea.classList.contains('aaxis-flow-editor__settings-textarea--resizable')).toBe(true);
+
+        // The panel adds 34px around the room it gives the textarea; it opens 760px wide.
+        const size = {panel: 760, textarea: 726};
+        Object.defineProperty(panel, 'offsetWidth', {configurable: true, get: () => Number.parseFloat(panel.style.width) || size.panel});
+        Object.defineProperty(textarea.parentElement, 'clientWidth', {configurable: true, get: () => panel.offsetWidth - 34});
+        Object.defineProperty(textarea, 'offsetWidth', {configurable: true, get: () => size.textarea});
+        vi.spyOn(panel, 'getBoundingClientRect').mockReturnValue({left: 40} as DOMRect);
+        const resized = (width: number): string => {
+            size.textarea = width;
+            callbacks.filter(c => c.target === textarea).forEach(c => c.callback());
+            return panel.style.width;
+        };
+
+        expect(resized(726)).toBe('');
+        expect(textarea.style.minWidth).toBe('726px'); // the handle stops at the width it opened with
+        const placed = panel.style.left;
+        expect(resized(900)).toBe('934px');
+        expect(panel.style.left).toBe(placed); // 40 + 934 fits jsdom's 1024px window: it stays put
+        expect(resized(800)).toBe('834px');
+        expect(resized(500)).toBe('760px');
+        // Never past the window; the panel moves left to stay on it.
+        expect(resized(5000)).toBe(`${window.innerWidth - 16}px`);
+        expect(panel.style.left).toBe('8px');
+    });
+
     it.each([
         ['code missing', '', 'payload'],
         ['destination missing', 'x', '  '],

@@ -1899,6 +1899,31 @@ context at run time: the body result is sent as-is when a string and JSON-encode
 (`renderDwl()`); the writer content result IS the record(s) to write (`content_dwl` off keeps the
 literal context-key lookup). Both parse-validate on save via `stepDwlSnippets()` → the same 422
 `flow_manager.invalid_dwl`.
+**SYNTAX COLOURING** (2026-12-16): in DWL mode every such textarea is coloured — a layer UNDER it
+(`data-role="dwl-highlight"`, the field's FIRST child, absolutely placed — `.aaxis-dwl-field` is
+`position: relative`) holds the same text as spans from `widgets/dwl-highlight.ts`
+(`tokenizeDwl` / `highlightDwl`, classes `aaxis-dwl-tok--<kind>`), while the textarea's own text
+and background go transparent (`__textarea--highlighted`, !important over the hosts' editor
+classes; caret, selection, border and the red-field marks stay its own). The tokenizer MIRRORS
+`Dwl/Language/Lexer.php` (keywords, `%dw`, `---`, the three quotes, `//` + `/* */` comments, the
+`/` regex-vs-divide context, `|date|` literals, `$`…`$$$`) — keep the two in step; checked
+against the PHP lexer, which e.g. reads `x matches /ab/` as two Divides, and so does the
+colouring. On top it flags (`--error`: red, wavy underline) brackets that do not pair up, the
+opening quote of a string that never ends, and characters the lexer refuses (`;`, a pasted
+non-breaking space…). The layer copies the textarea's text and box styles (`MIRRORED_STYLES`)
+and takes its CLIENT size (so a scrollbar never shifts the wrapping), re-placed by a
+ResizeObserver; scrolling translates its text. Values a host writes with `.val()` fire no event,
+so the field hooks the element's `value` setter to re-colour. Measured in headless Chrome: layer
+and textarea boxes identical, text heights equal, glyphs overlapping exactly (also the
+playgrounds' no-wrap editors scrolled both ways). Only colours may differ between tokens — bold or
+italics would move the text off the caret.
+**RESIZING THE DWL TRANSFORM** (2026-12-16): its code textarea resizes BOTH ways
+(`__settings-textarea--resizable`, `resize: both`), and `panelFollowsTextarea()` (a
+ResizeObserver) widens the popup by what the textarea outgrew and shrinks it back with it — never
+below the opening width (the textarea's `min-width`, set on the first callback: Chrome re-applies
+its own size during a resize drag, so resetting the width from code mid-drag does not stick) nor
+past the window (the panel moves left to stay on it). Taller already worked: the panel's height
+follows its content.
 **Destination from the name** (2026-11-18): every Destination input is built by
 `destinationInput()` and carries `data-role="destination"`. `prefillDestinationFromName()` mirrors
 the NAME input into it while the user types: trimmed, with runs of spaces/"-" turned into "_". It

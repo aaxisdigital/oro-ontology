@@ -195,3 +195,89 @@ describe('createDwlField format wand', () => {
         expect(createDwlField({label: 'Code', value: '', dwl: true, format: false}).$el.find('[data-role="dwl-format"]')).toHaveLength(0);
     });
 });
+
+describe('createDwlField syntax colouring', () => {
+    const layer = (field: any): HTMLElement => field.$el.find('[data-role="dwl-highlight"]')[0];
+    const coloured = (field: any): string => layer(field).firstElementChild!.innerHTML;
+
+    it('draws the code coloured under the textarea in DWL mode, whose own text turns transparent', () => {
+        const field = createDwlField({label: 'Code', value: 'fun f(x) = "a"', dwl: true});
+
+        expect(field.$el.children().first()[0]).toBe(layer(field)); // first: it paints under the textarea
+        expect(layer(field).hidden).toBe(false);
+        expect(layer(field).getAttribute('aria-hidden')).toBe('true');
+        expect(field.$textarea.hasClass('aaxis-dwl-field__textarea--highlighted')).toBe(true);
+        expect(coloured(field)).toBe(
+            '<span class="aaxis-dwl-tok aaxis-dwl-tok--keyword">fun</span> '
+            + '<span class="aaxis-dwl-tok aaxis-dwl-tok--function">f</span>(x) = '
+            + '<span class="aaxis-dwl-tok aaxis-dwl-tok--string">"a"</span>'
+        );
+    });
+
+    it('shows no colouring in pure-text mode, and follows the switch both ways', () => {
+        const field = createDwlField({label: 'Content', value: 'a (', dwl: false});
+        const $switch = field.$el.find('input[type="checkbox"]');
+
+        expect(layer(field).hidden).toBe(true);
+        expect(field.$textarea.hasClass('aaxis-dwl-field__textarea--highlighted')).toBe(false);
+
+        $switch.prop('checked', true).trigger('change');
+        expect(layer(field).hidden).toBe(false);
+        expect(coloured(field)).toContain('aaxis-dwl-tok--error');
+
+        $switch.prop('checked', false).trigger('change');
+        expect(layer(field).hidden).toBe(true);
+        expect(field.$textarea.hasClass('aaxis-dwl-field__textarea--highlighted')).toBe(false);
+    });
+
+    it('follows typing, and a value a host writes through .val() without any event', () => {
+        const field = createDwlField({label: 'Code', value: 'a', dwl: true, fixed: true});
+
+        field.$textarea[0].value = '"x"';
+        field.$textarea.trigger('input');
+        expect(coloured(field)).toBe('<span class="aaxis-dwl-tok aaxis-dwl-tok--string">"x"</span>');
+
+        field.$textarea.val('true');
+        expect(coloured(field)).toBe('<span class="aaxis-dwl-tok aaxis-dwl-tok--constant">true</span>');
+        expect(field.value()).toBe('true'); // reading still goes through the element's own value
+    });
+
+    it('gives a trailing empty line a line of its own', () => {
+        const field = createDwlField({label: 'Code', value: 'a\n', dwl: true, fixed: true});
+
+        expect(coloured(field)).toBe('a\n ');
+    });
+
+    it('mirrors the textarea box and follows its scrolling and resizing', () => {
+        const observed: Array<{callback: () => void; target: Element}> = [];
+        vi.stubGlobal('ResizeObserver', class {
+            constructor(private readonly callback: () => void) {}
+            observe(target: Element): void {
+                observed.push({callback: this.callback, target});
+            }
+        });
+        const field = createDwlField({label: 'Code', value: 'a', dwl: true, fixed: true});
+        const textarea = field.$textarea[0] as HTMLTextAreaElement;
+        $(document.body).append(field.$el);
+        textarea.style.padding = '8px 10px';
+        textarea.style.borderWidth = '1px';
+        textarea.style.borderStyle = 'solid';
+        const size: Record<string, number> = {offsetTop: 24, offsetLeft: 0, clientWidth: 300, clientHeight: 120};
+        Object.keys(size).forEach(key => Object.defineProperty(textarea, key, {configurable: true, get: () => size[key]}));
+
+        expect(observed.map(o => o.target)).toEqual([textarea]);
+        observed[0].callback();
+        expect([layer(field).style.top, layer(field).style.width, layer(field).style.height, layer(field).style.paddingLeft])
+            .toEqual(['24px', '302px', '122px', '10px']);
+
+        size.clientWidth = 500;
+        observed[0].callback();
+        expect(layer(field).style.width).toBe('502px');
+
+        textarea.scrollTop = 40;
+        textarea.scrollLeft = 7;
+        textarea.dispatchEvent(new Event('scroll'));
+        expect((layer(field).firstElementChild as HTMLElement).style.transform).toBe('translate(-7px, -40px)');
+        vi.unstubAllGlobals();
+    });
+});

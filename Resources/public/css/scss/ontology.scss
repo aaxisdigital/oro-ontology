@@ -687,6 +687,10 @@
 // right-aligned over the textarea — plus the textarea, whose sizing each host brings via its own
 // class. The switch reuses the flow editor's small-switch visuals.
 .aaxis-dwl-field {
+    // The anchor of the syntax-colouring layer placed over the textarea (dwl-field.ts); isolated,
+    // so the layer/textarea z-indexes never compete with anything outside the field.
+    position: relative;
+    isolation: isolate;
     display: flex;
     flex-direction: column;
     gap: 6px;
@@ -701,6 +705,10 @@
         .aaxis-dwl-field__textarea {
             background: #f5f7f9;
             cursor: not-allowed;
+        }
+
+        .aaxis-dwl-field__highlight {
+            background: #f5f7f9;
         }
     }
 
@@ -759,6 +767,100 @@
             color: #1b3a5b;
             font-family: monospace;
         }
+
+        // With the colouring layer under it, the textarea keeps its caret, selection and border
+        // and shows the layer through: its own text and background turn transparent (!important
+        // beats the hosts' editor classes, which set both).
+        &--highlighted {
+            position: relative;
+            z-index: 1;
+            background: transparent !important;
+            color: transparent !important;
+            caret-color: #1b3a5b;
+
+            &::selection {
+                color: transparent;
+                background: rgba(43, 108, 176, 0.28);
+            }
+        }
+    }
+
+    // The coloured copy of the code. Its box and text styles are copied from the textarea inline,
+    // so nothing here may change how the text lays out — only colours (no bold, no italics).
+    &__highlight {
+        position: absolute;
+        z-index: 0;
+        box-sizing: border-box;
+        margin: 0;
+        overflow: hidden;
+        border-style: solid;
+        border-color: transparent;
+        background: #fbfcfe;
+        color: #1b3a5b;
+        pointer-events: none;
+
+        &[hidden] {
+            display: none;
+        }
+    }
+
+    &__highlight-text {
+        font: inherit;
+        white-space: inherit;
+        overflow-wrap: inherit;
+        word-break: inherit;
+        tab-size: inherit;
+    }
+}
+
+// DWL tokens (widgets/dwl-highlight.ts) — the JSON viewer's colours for keys, strings, numbers
+// and literals, so code and data read alike.
+.aaxis-dwl-tok {
+    &--keyword {
+        color: #8250df;
+    }
+
+    &--constant {
+        color: #cf222e;
+    }
+
+    &--string {
+        color: #1a7f37;
+    }
+
+    &--number,
+    &--date {
+        color: #b35900;
+    }
+
+    &--regex {
+        color: #0a7e8c;
+    }
+
+    &--comment {
+        color: #8a98a6;
+    }
+
+    &--directive {
+        color: #6e7781;
+    }
+
+    &--key {
+        color: #1f6feb;
+    }
+
+    &--function {
+        color: #953800;
+    }
+
+    // What the engine will refuse: a bracket that does not pair up, the quote of a string that
+    // never ends, a refused character.
+    &--error {
+        color: #c0392b;
+        background: rgba(192, 57, 43, 0.16);
+        border-radius: 2px;
+        text-decoration: underline wavy #c0392b;
+        text-decoration-skip-ink: none;
     }
 }
 
@@ -3300,6 +3402,12 @@
         &--compact {
             flex: 0 0 auto;
             min-height: 90px;
+        }
+
+        // The DWL Transform's code: resizes sideways too, and the panel follows it
+        // (panelFollowsTextarea — which also keeps it from getting narrower than it opened).
+        &--resizable {
+            resize: both;
         }
     }
 

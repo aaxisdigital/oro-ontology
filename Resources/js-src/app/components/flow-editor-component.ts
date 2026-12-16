@@ -4739,11 +4739,13 @@ class OntologyFlowEditorComponent extends BaseComponent {
             value: String(initial.code || ''),
             dwl: true,
             fixed: true, // the transform's code IS DWL — no pure-text mode, switch hidden
-            editorClass: 'aaxis-flow-editor__settings-textarea'
+            editorClass: 'aaxis-flow-editor__settings-textarea aaxis-flow-editor__settings-textarea--resizable'
         });
         $body.append(code.$el);
-        // A code editor deserves the wide panel from the start.
+        // A code editor deserves the wide panel from the start — and grows with its textarea,
+        // which resizes both ways.
         panel.classList.add('is-wide');
+        this.panelFollowsTextarea(panel, code.$textarea[0]);
 
         return {
             ...ruled([
@@ -5618,6 +5620,43 @@ class OntologyFlowEditorComponent extends BaseComponent {
                 $(document).off('.aaxisFlowSettingsDrag');
             });
         });
+    }
+
+    /**
+     * Lets a textarea resized SIDEWAYS carry its settings popup along (a taller one already does:
+     * the panel's height follows its content). Dragging the handle wider widens the panel by
+     * what the textarea outgrew; narrower shrinks it back, down to the width it opened with (the
+     * textarea's min-width — the handle cannot win against code resetting its size mid-drag), and
+     * never past the window: the panel moves left when its right edge would leave the screen.
+     */
+    private panelFollowsTextarea(panel: HTMLElement, textarea: HTMLTextAreaElement): void {
+        if (typeof ResizeObserver === 'undefined') {
+            return;
+        }
+        let base: number | null = null;
+        new ResizeObserver(() => {
+            const host = textarea.parentElement;
+            if (!panel.isConnected || !host) {
+                return;
+            }
+            if (base === null) {
+                base = panel.offsetWidth;
+                // The browser's resize handle stops at min-width: never narrower than it opened.
+                textarea.style.minWidth = `${host.clientWidth}px`;
+            }
+            // The panel width this textarea asks for: its own, plus what the panel adds around
+            // the room it gives the textarea (paddings, borders, a scrollbar).
+            const wanted = textarea.offsetWidth + panel.offsetWidth - host.clientWidth;
+            const width = Math.round(Math.min(window.innerWidth - 16, Math.max(base, wanted)));
+            if (width === panel.offsetWidth) {
+                return;
+            }
+            panel.style.width = `${width}px`;
+            const left = panel.getBoundingClientRect().left;
+            if (left + width > window.innerWidth - 8) {
+                panel.style.left = `${Math.max(8, window.innerWidth - 8 - width)}px`;
+            }
+        }).observe(textarea);
     }
 
     private positionSettings(panel: HTMLElement, tile: HTMLElement): void {
