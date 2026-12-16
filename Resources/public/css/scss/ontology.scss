@@ -2698,6 +2698,16 @@
         }
     }
 
+    // Where a new element dropped on the hovered line will land (the splice preview).
+    &__splice-spot {
+        position: absolute;
+        box-sizing: border-box;
+        border: 2px dashed #2c7a3f;
+        border-radius: 6px;
+        background: rgba(44, 122, 63, 0.06);
+        pointer-events: none;
+    }
+
     &__step-icon {
         line-height: 1;
     }

@@ -1389,11 +1389,22 @@ the ghost hovers such a line its wire group gets `is-splice-target` (green, thic
 **MAKING ROOM** (2026-11-30): on a line whose flow-out side is EAST or SOUTH the new element takes
 the next Align spot after `from` (2×tileSize) and copies the line's anchors (`spliceAnchors`: in =
 `to`'s in-side, port 0 out = the line's side, a Choice's red port the first free side — only
-non-defaults stored), and `makeRoomAfter()` shifts `to` + everything reachable from it
+non-defaults stored), and `splicePlan()` shifts `to` + everything reachable from it
 (`stepsFrom`, any port) along that side by JUST enough to keep one Align-gap after the new spot
 (nothing moves when there is room). North/west lines, a `to` not ahead of `from`, and a loop back
 to `from` keep the old plain drop (element where released, nothing moves). Other steps that end
 up overlapped are not pushed.
+**LIVE PREVIEW** (2026-11-30): the move is SHOWN while the ghost hovers the line —
+`trackGhostLink` → `showSplicePreview()` applies the same `splicePlan` to the steps (positions
+kept in `ghostDrag.preview.origin`) and draws a dashed outline where the element will land
+(`data-role="splice-spot"`, `__splice-spot`); `clearSplicePreview()` puts them back the moment the
+pointer leaves the line, moves over the toolbox, or the drag ends. Escape and `pointercancel`
+cancel the drag (`cancelGhostDrag`). Hovering is judged on the layout BEFORE the preview
+(`spliceLinkAt`: original positions + the pre-preview `routes` snapshot), or a re-routed line
+would flicker the preview off and on — and the release splices into exactly the line that was
+shown (`dropGhost` re-tracks the release point, clears the preview, then passes `ghostDrag.link`
+to `addStepFromDrop`, which applies the plan for real). A preview never calls `syncDirty`: no
+dirty state, no undo step.
 Right-clicking a flow LINE offers Remove for
 that single connection (each wire ships an invisible 12px-wide hit twin — the only pointer-enabled
 part of the SVG layer — and highlights on hover). **Wire routing**: links are orthogonal polylines

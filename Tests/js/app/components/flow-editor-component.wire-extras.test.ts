@@ -3,7 +3,7 @@ import {describe, expect, it, vi} from 'vitest';
 import FlowEditorComponent from '../../../../Resources/js-src/app/components/flow-editor-component';
 import {
     client, configOf, createEditor, designOf, dropFromToolbox, flowRecord, flush, linksOf, mockFetch, openSettings, pointer,
-    positionOf, selectedNames, st, tabTitles, tile, TOOLBOX_RECT, useFlowEditorEnv, placedOf
+    positionOf, root, selectedNames, st, tabTitles, tile, tileNames, TOOLBOX_RECT, useFlowEditorEnv, placedOf
 } from '../../helpers/flow-editor';
 
 vi.mock('aaxiscommon/js/app/widgets/dialog', async () => (await import('../../helpers/flow-editor')).dialogModule());
@@ -235,5 +235,179 @@ describe('OntologyFlowEditorComponent — dropping a new element on a line', () 
 
         dropFromToolbox('inner_flow', 240, 41);
         expect(linksOf(editor)).toEqual(['first:0->second']);
+    });
+});
+
+describe('OntologyFlowEditorComponent — previewing a drop on a line', () => {
+    useFlowEditorEnv(FlowEditorComponent);
+
+    /** first → second → third on one row; "second" sits too close for a splice after "first". */
+    function row(): any {
+        return flowRecord(7, 'Main', [
+            st('t1', 'cron', 'nightly', 0, 200, CRON),
+            st('a1', 'logger', 'first', 0, 0, {message: 'x'}),
+            st('b1', 'logger', 'second', 240, 0, {message: 'x'}),
+            st('c1', 'logger', 'third', 400, 0, {message: 'x'})
+        ], [{from: 'a1', fromPort: 0, to: 'b1'}, {from: 'b1', fromPort: 0, to: 'c1'}]);
+    }
+
+    /** Picks a toolbox item and drags it to the canvas point (x, y), without releasing. */
+    function dragFromToolbox(type: string, x: number, y: number): void {
+        const item = document.querySelector(`[data-role="toolbox"] [data-step-type="${type}"]`) as HTMLElement;
+        pointer(item, 'pointerdown', TOOLBOX_RECT.left + 10, TOOLBOX_RECT.top + 10);
+        pointer(window, 'pointermove', ...client(x, y));
+    }
+
+    const spot = (): [number, number] | null => {
+        const el = document.querySelector('[data-role="splice-spot"]') as HTMLElement | null;
+        return el ? [Number.parseFloat(el.style.left), Number.parseFloat(el.style.top)] : null;
+    };
+    const highlighted = (): number => document.querySelectorAll('[data-role="wire-group"].is-splice-target').length;
+    const rowPositions = (): Array<[number, number]> => [positionOf('first'), positionOf('second'), positionOf('third')];
+    const saveDisabled = (editor: any): boolean => root(editor).find('[data-role="save"]').prop('disabled');
+    const ORIGINAL: Array<[number, number]> = [[0, 0], [240, 0], [400, 0]];
+    const MADE_ROOM: Array<[number, number]> = [[0, 0], [320, 0], [480, 0]];
+
+    function press(key: string, mods: {ctrlKey?: boolean} = {}): KeyboardEvent {
+        const event = new KeyboardEvent('keydown', {key, bubbles: true, cancelable: true, ...mods});
+        document.dispatchEvent(event);
+        return event;
+    }
+
+    it('moves the steps after the hovered line while the drag is over it, and back once it leaves', async () => {
+        const editor = createEditor({flow: row()});
+        await flush();
+
+        dragFromToolbox('event', 200, 41);
+        expect(rowPositions()).toEqual(MADE_ROOM);
+        expect(spot()).toEqual([160, 0]);
+        expect(highlighted()).toBe(1);
+        // A preview is no edit.
+        expect(saveDisabled(editor)).toBe(true);
+
+        pointer(window, 'pointermove', ...client(190, 39));
+        expect(rowPositions()).toEqual(MADE_ROOM);
+        expect(highlighted()).toBe(1);
+
+        pointer(window, 'pointermove', ...client(200, 140));
+        expect(rowPositions()).toEqual(ORIGINAL);
+        expect(spot()).toBeNull();
+        expect(highlighted()).toBe(0);
+        expect(linksOf(editor)).toEqual(['first:0->second', 'second:0->third']);
+
+        // Back on the line: the preview shows again.
+        pointer(window, 'pointermove', ...client(200, 41));
+        expect(rowPositions()).toEqual(MADE_ROOM);
+        pointer(window, 'pointerup', ...client(200, 41));
+    });
+
+    it('applies the previewed move on release, as ONE undo step', async () => {
+        const editor = createEditor({flow: row()});
+        await flush();
+
+        dragFromToolbox('event', 200, 41);
+        pointer(window, 'pointerup', ...client(200, 41));
+        await flush();
+
+        expect(rowPositions()).toEqual(MADE_ROOM);
+        expect(positionOf('event-1')).toEqual([160, 0]);
+        expect(spot()).toBeNull();
+        expect(highlighted()).toBe(0);
+        expect(linksOf(editor)).toEqual(['second:0->third', 'first:0->event-1', 'event-1:0->second']);
+
+        expect(press('z', {ctrlKey: true}).defaultPrevented).toBe(true);
+        expect(tileNames()).not.toContain('event-1');
+        expect(rowPositions()).toEqual(ORIGINAL);
+        expect(saveDisabled(editor)).toBe(true);
+    });
+
+    it('puts everything back when the drag is cancelled with Escape', async () => {
+        const editor = createEditor({flow: row()});
+        await flush();
+
+        dragFromToolbox('event', 200, 41);
+        expect(press('Escape').defaultPrevented).toBe(true);
+
+        expect(rowPositions()).toEqual(ORIGINAL);
+        expect(spot()).toBeNull();
+        expect(highlighted()).toBe(0);
+        expect(document.querySelector('.is-ghost')).toBeNull();
+        // The release that follows adds nothing.
+        pointer(window, 'pointerup', ...client(200, 41));
+        await flush();
+        expect(tileNames()).not.toContain('event-1');
+        expect(linksOf(editor)).toEqual(['first:0->second', 'second:0->third']);
+        expect(saveDisabled(editor)).toBe(true);
+    });
+
+    it('puts everything back when the browser cancels the pointer', async () => {
+        createEditor({flow: row()});
+        await flush();
+
+        dragFromToolbox('event', 200, 41);
+        pointer(window, 'pointercancel', ...client(200, 41));
+
+        expect(rowPositions()).toEqual(ORIGINAL);
+        expect(document.querySelector('.is-ghost')).toBeNull();
+        expect(tileNames()).not.toContain('event-1');
+    });
+
+    it('shows nothing over the toolbox, and a release outside the canvas adds nothing', async () => {
+        const editor = createEditor({flow: row()});
+        await flush();
+
+        dragFromToolbox('event', 200, 41);
+        pointer(window, 'pointermove', TOOLBOX_RECT.left + 20, TOOLBOX_RECT.top + 20);
+        expect(rowPositions()).toEqual(ORIGINAL);
+        expect(highlighted()).toBe(0);
+
+        pointer(window, 'pointermove', ...client(200, 41));
+        expect(rowPositions()).toEqual(MADE_ROOM);
+        pointer(window, 'pointerup', 20, 700);
+        await flush();
+
+        expect(rowPositions()).toEqual(ORIGINAL);
+        expect(tileNames()).not.toContain('event-1');
+        expect(saveDisabled(editor)).toBe(true);
+    });
+
+    it('keeps the preview while the pointer stays on the line as it was drawn before the move', async () => {
+        // first's line bends down to "second": once "second" moves right, its vertical run moves
+        // with it — hovering the old run must neither drop the preview nor flicker it.
+        const editor: any = createEditor({flow: flowRecord(7, 'Main', [
+            st('a1', 'logger', 'first', 0, 0, {message: 'x'}),
+            st('b1', 'logger', 'second', 240, 160, {message: 'x'})
+        ], [{from: 'a1', fromPort: 0, to: 'b1'}])});
+        await flush();
+        const run = editor.linkRoutes[0].points.slice(1, 3);
+        expect(run).toEqual([{x: 100, y: 40}, {x: 100, y: 200}]);
+
+        dragFromToolbox('event', 101, 120);
+        expect(positionOf('second')).toEqual([320, 160]);
+        // The redrawn line no longer passes there …
+        expect(editor.linkAt(101, 121)).toBeNull();
+        // … but the preview holds, and the release splices into it.
+        pointer(window, 'pointermove', ...client(101, 121));
+        expect(positionOf('second')).toEqual([320, 160]);
+        expect(highlighted()).toBe(1);
+        pointer(window, 'pointerup', ...client(101, 121));
+
+        expect(linksOf(editor)).toEqual(['first:0->event-1', 'event-1:0->second']);
+        expect([positionOf('event-1'), positionOf('second')]).toEqual([[160, 0], [320, 160]]);
+    });
+
+    it('only highlights a line pointing up: nothing moves before the drop', async () => {
+        createEditor({flow: flowRecord(7, 'Main', [
+            st('a1', 'logger', 'low', 0, 240, {message: 'x'}, {outSides: ['north']}),
+            st('b1', 'logger', 'high', 0, 0, {message: 'x'}, {inSide: 'south'})
+        ], [{from: 'a1', fromPort: 0, to: 'b1'}])});
+        await flush();
+
+        dragFromToolbox('event', 41, 160);
+
+        expect(highlighted()).toBe(1);
+        expect(spot()).toBeNull();
+        expect([positionOf('low'), positionOf('high')]).toEqual([[0, 240], [0, 0]]);
+        pointer(window, 'pointerup', ...client(41, 160));
     });
 });

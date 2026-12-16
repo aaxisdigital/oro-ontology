@@ -499,6 +499,30 @@ interface UndoHistory {
 const UNDO_LIMIT = 100;
 
 /**
+ * What a splice onto an east/south line does to the layout: where the new element lands, and
+ * which steps move by how much to keep one Align-gap after it ({@see spliceIntoLink}).
+ */
+interface SplicePlan {
+    spot: {x: number; y: number};
+    side: 'east' | 'south';
+    to: PlacedStep;
+    moved: PlacedStep[];
+    dx: number;
+    dy: number;
+}
+
+/**
+ * A splice shown while a toolbox drag hovers a line: the steps it moved (with where they stood),
+ * the routes from BEFORE the move — hovering keeps being judged on the layout the drop will see,
+ * so a re-routed line cannot flicker the preview off and on — and the outline of the spot.
+ */
+interface SplicePreview {
+    origin: Map<PlacedStep, {x: number; y: number}>;
+    routes: Array<{link: FlowLink; points: Point[]}>;
+    spot: HTMLElement | null;
+}
+
+/**
  * The stored flow document's version (widgets/flow-design, Manager/FlowDesign.php). Version 2 is
  * still READ (upgraded on load); any other version loads as "corrupted". Bump it — with an upgrade
  * path in both places — when the shape changes.
@@ -849,6 +873,8 @@ class OntologyFlowEditorComponent extends BaseComponent {
         startY: number;
         /** The line a release right now would splice the new element into (highlighted). */
         link?: FlowLink | null;
+        /** What hovering that line moved to show the splice ahead of the drop ({@see showSplicePreview}). */
+        preview?: SplicePreview | null;
     } | null;
     private stepDrag!: {
         pointerId: number;
@@ -918,6 +944,7 @@ class OntologyFlowEditorComponent extends BaseComponent {
     private debugUi!: {$status: any; $vars: any; $actions: any; evalField: any; $evalRun: any} | null;
     private onPointerMove!: (e: PointerEvent) => void;
     private onPointerUp!: (e: PointerEvent) => void;
+    private onPointerCancel!: (e: PointerEvent) => void;
     private onDocPointerDown!: (e: PointerEvent) => void;
     /**
      * Catalogs the step settings panel needs (systems+entities, connectors), fetched at most ONCE
@@ -963,6 +990,7 @@ class OntologyFlowEditorComponent extends BaseComponent {
         this.debugUi = null;
         this.onPointerMove = (e: PointerEvent): void => this.pointerMove(e);
         this.onPointerUp = (e: PointerEvent): void => this.pointerUp(e);
+        this.onPointerCancel = (e: PointerEvent): void => this.pointerCancel(e);
         // Closes the context menu on any press outside it (including outside the editor).
         this.onDocPointerDown = (e: PointerEvent): void => {
             if (this.menuEl && !this.menuEl.contains(e.target as Node)) {
@@ -1277,6 +1305,12 @@ class OntologyFlowEditorComponent extends BaseComponent {
         // (rebuilding the canvas would end the session).
         $(document).on('keydown.aaxisFlowClipboard', (e: any) => {
             const event = (e.originalEvent || e) as KeyboardEvent;
+            // Escape abandons a drag out of the toolbox (and puts back what its preview moved).
+            if (event.key === 'Escape' && this.ghostDrag) {
+                event.preventDefault();
+                this.cancelGhostDrag();
+                return;
+            }
             const direction = this.historyShortcut(event);
             if (direction === null) {
                 return;
@@ -2177,10 +2211,10 @@ class OntologyFlowEditorComponent extends BaseComponent {
     }
 
     /** The drawn line passing within `tolerance` px of a canvas point (the nearest), or null. */
-    private linkAt(px: number, py: number, tolerance = 8): FlowLink | null {
+    private linkAt(px: number, py: number, tolerance = 8, routes = this.linkRoutes): FlowLink | null {
         let best: FlowLink | null = null;
         let bestDistance = tolerance;
-        this.linkRoutes.forEach(({link, points}) => {
+        routes.forEach(({link, points}) => {
             for (let i = 0; i + 1 < points.length; i++) {
                 const distance = segmentDistance({x: px, y: py}, points[i], points[i + 1]);
                 if (distance <= bestDistance) {
@@ -5710,12 +5744,21 @@ class OntologyFlowEditorComponent extends BaseComponent {
     private trackPointer(): void {
         window.addEventListener('pointermove', this.onPointerMove);
         window.addEventListener('pointerup', this.onPointerUp);
+        window.addEventListener('pointercancel', this.onPointerCancel);
     }
 
     private untrackPointer(): void {
         if (!this.panelDrag && !this.ghostDrag && !this.stepDrag && !this.linkDrag && !this.marqueeDrag) {
             window.removeEventListener('pointermove', this.onPointerMove);
             window.removeEventListener('pointerup', this.onPointerUp);
+            window.removeEventListener('pointercancel', this.onPointerCancel);
+        }
+    }
+
+    /** The browser took the pointer away (touch scroll, a system gesture): a toolbox drag adds nothing. */
+    private pointerCancel(e: PointerEvent): void {
+        if (this.ghostDrag?.pointerId === e.pointerId) {
+            this.cancelGhostDrag();
         }
     }
 
@@ -5831,9 +5874,13 @@ class OntologyFlowEditorComponent extends BaseComponent {
         if (!this.ghostDrag) {
             return;
         }
+        // The line under the RELEASE (normally the one already previewed) — then the preview goes,
+        // so the drop below works on the real layout and applies the same move for good.
+        this.trackGhostLink(e);
         const {type, el} = this.ghostDrag;
+        const line = this.ghostDrag.link ?? null;
+        this.clearSplicePreview();
         this.ghostDrag = null;
-        this.wires.querySelectorAll('[data-role="wire-group"].is-splice-target').forEach(node => node.classList.remove('is-splice-target'));
         // No tile was ever materialised → this was a click, not a drag. Nothing to add.
         if (el === null) {
             return;
@@ -5842,12 +5889,8 @@ class OntologyFlowEditorComponent extends BaseComponent {
 
         // Released while still over the toolbox: the item was never dragged OUT, so it must not be
         // added — the toolbox floats above the canvas, which would otherwise count as a valid drop.
-        const toolbox = this.toolbox();
-        if (!toolbox.hidden) {
-            const tb = toolbox.getBoundingClientRect();
-            if (e.clientX >= tb.left && e.clientX <= tb.right && e.clientY >= tb.top && e.clientY <= tb.bottom) {
-                return;
-            }
+        if (this.overToolbox(e)) {
+            return;
         }
 
         const bounds = this.canvas().getBoundingClientRect();
@@ -5910,7 +5953,18 @@ class OntologyFlowEditorComponent extends BaseComponent {
             }
         }
 
-        this.addStepFromDrop(type, x, y, e.clientX - bounds.left, e.clientY - bounds.top);
+        this.addStepFromDrop(type, x, y, e.clientX - bounds.left, e.clientY - bounds.top, line);
+    }
+
+    /** Abandons a toolbox drag: nothing is added, and what its splice preview moved goes back. */
+    private cancelGhostDrag(): void {
+        if (!this.ghostDrag) {
+            return;
+        }
+        this.clearSplicePreview();
+        this.ghostDrag.el?.remove();
+        this.ghostDrag = null;
+        this.untrackPointer();
     }
 
     /** A toolbox drop inside an inner flow's box (triggers and inner flows cannot go there). */
@@ -5932,15 +5986,16 @@ class OntologyFlowEditorComponent extends BaseComponent {
      * A toolbox drop: places the tile — CHAINED when released onto an existing element that still
      * has a free flow-out port (the drop makes it that element's NEXT step: positioned one
      * Align-gap away along that port's flow-out side and wired up immediately) — and marks it
-     * broken (red) when its type needs configuration a fresh drop cannot have.
+     * broken (red) when its type needs configuration a fresh drop cannot have. `hovered` is the
+     * line the drag showed as the splice target ({@see trackGhostLink}).
      */
-    private addStepFromDrop(type: string, x: number, y: number, px: number, py: number): void {
+    private addStepFromDrop(type: string, x: number, y: number, px: number, py: number, hovered: FlowLink | null): void {
         // Triggers accept no incoming line — they never chain.
         const target = this.stepMeta[type].category === 'trigger'
             ? null
             : this.steps.find(s => !this.isInner(s) && px >= s.x && px <= s.x + this.tileSize && py >= s.y && py <= s.y + this.tileSize) || null;
         const freePort = target === null ? -1 : this.firstFreePort(target);
-        const line = target === null && this.canSpliceType(type) ? this.linkAt(px, py) : null;
+        const line = target === null && this.canSpliceType(type) ? hovered : null;
         let added: PlacedStep;
         if (target !== null && freePort >= 0) {
             added = this.addChainedStep(type, target, freePort);
@@ -5969,32 +6024,38 @@ class OntologyFlowEditorComponent extends BaseComponent {
      * On a line leaving its element to the RIGHT (east) or DOWN (south) the chain stays aligned:
      * the new element takes the next Align spot after `from` and copies the line's anchors, and
      * `to` with everything after it moves the same way by just enough room for one Align-gap
-     * ({@see makeRoomAfter}). Any other line — leaving north/west, pointing back, or closing a
+     * ({@see splicePlan}). Any other line — leaving north/west, pointing back, or closing a
      * loop — keeps the plain drop: the element lands where it was released.
      */
     private spliceIntoLink(type: string, link: FlowLink, x: number, y: number): PlacedStep {
-        const from = this.stepById(link.from);
-        const to = this.stepById(link.to);
-        const side = from ? this.outSideOf(from, link.fromPort) : null;
-        const room = from && to && (side === 'east' || side === 'south') ? this.makeRoomAfter(from, to, side) : null;
-        const added = room
-            ? this.addStep(type, room.x, room.y, undefined, undefined, undefined, this.spliceAnchors(type, side as AnchorSide, this.inSideOf(to as PlacedStep)))
+        const plan = this.splicePlan(link);
+        if (plan) {
+            this.moveSteps(plan.moved, plan.dx, plan.dy);
+        }
+        const added = plan
+            ? this.addStep(type, plan.spot.x, plan.spot.y, undefined, undefined, undefined, this.spliceAnchors(type, plan.side, this.inSideOf(plan.to)))
             : this.addStep(type, x, y);
         this.links = this.links.filter(l => l !== link);
-        this.links.push({from: link.from, fromPort: link.fromPort, to: added.id});
-        this.links.push({from: added.id, fromPort: 0, to: link.to});
+        this.links.push({from: link.from, fromPort: link.fromPort, to: added.id}, {from: added.id, fromPort: 0, to: link.to});
         this.redrawLinks();
         return added;
     }
 
     /**
-     * Frees the Align spot after `from` along `side` (east or south) for a spliced element and
-     * returns it. `to` and every step reachable from it shift along `side` by just enough to sit
-     * one Align-gap past that spot (nothing moves when there is room already). Null — nothing
-     * moved — when `to` is not ahead of `from` along `side`, or when the steps after `to` lead
-     * back to `from` (a loop would drag the line's own start along).
+     * How a splice into `link` keeps an east/south chain aligned, without changing anything: the
+     * new element takes the Align spot after `from` along the line's side, and `to` plus every
+     * step reachable from it shift along that side by just enough to sit one Align-gap past that
+     * spot (`moved` is empty when there is room already). Null — a plain drop — for a line
+     * leaving north/west, a `to` not ahead of `from` along the side, or steps after `to` that
+     * lead back to `from` (a loop would drag the line's own start along).
      */
-    private makeRoomAfter(from: PlacedStep, to: PlacedStep, side: 'east' | 'south'): {x: number; y: number} | null {
+    private splicePlan(link: FlowLink): SplicePlan | null {
+        const from = this.stepById(link.from);
+        const to = this.stepById(link.to);
+        const side = from ? this.outSideOf(from, link.fromPort) : null;
+        if (!from || !to || (side !== 'east' && side !== 'south')) {
+            return null;
+        }
         const east = side === 'east';
         if (east ? to.x <= from.x : to.y <= from.y) {
             return null;
@@ -6005,16 +6066,17 @@ class OntologyFlowEditorComponent extends BaseComponent {
         }
         const stepGap = 2 * this.tileSize; // one tile + one tile-wide gap, same as Align
         const spot = this.place(from.x + (east ? stepGap : 0), from.y + (east ? 0 : stepGap));
-        const shift = east ? spot.x + stepGap - to.x : spot.y + stepGap - to.y;
-        if (shift > 0) {
-            after.forEach(s => {
-                s.x += east ? shift : 0;
-                s.y += east ? 0 : shift;
-                s.el.style.left = `${s.x}px`;
-                s.el.style.top = `${s.y}px`;
-            });
-        }
-        return spot;
+        const shift = Math.max(0, east ? spot.x + stepGap - to.x : spot.y + stepGap - to.y);
+        return {spot, side, to, moved: shift > 0 ? [...after] : [], dx: east ? shift : 0, dy: east ? 0 : shift};
+    }
+
+    private moveSteps(steps: PlacedStep[], dx: number, dy: number): void {
+        steps.forEach(s => {
+            s.x += dx;
+            s.y += dy;
+            s.el.style.left = `${s.x}px`;
+            s.el.style.top = `${s.y}px`;
+        });
     }
 
     /** `start` and every step its lines lead to, on any port (each step once). */
@@ -6058,32 +6120,109 @@ class OntologyFlowEditorComponent extends BaseComponent {
         return Object.keys(anchors).length ? anchors : undefined;
     }
 
-    /** Highlights the line a toolbox drop at this pointer position would splice into (none over a tile). */
+    /**
+     * Follows the line a toolbox drop at this pointer position would splice into (none over a
+     * tile or over the toolbox, where a release adds nothing) and PREVIEWS that splice: the line
+     * is highlighted and the steps the drop would move are moved now, put back as soon as the
+     * pointer leaves the line ({@see showSplicePreview}).
+     */
     private trackGhostLink(e: PointerEvent): void {
         const drag = this.ghostDrag;
         if (!drag) {
             return;
         }
         const bounds = this.canvas().getBoundingClientRect();
-        const px = e.clientX - bounds.left;
-        const py = e.clientY - bounds.top;
-        const overTile = this.steps.some(s => {
-            const size = this.stepSize(s);
-            return px >= s.x && px <= s.x + size.w && py >= s.y && py <= s.y + size.h;
-        });
-        const link = drag.el && !overTile && this.canSpliceType(drag.type) ? this.linkAt(px, py) : null;
+        const link = drag.el && this.canSpliceType(drag.type) && !this.overToolbox(e)
+            ? this.spliceLinkAt(e.clientX - bounds.left, e.clientY - bounds.top)
+            : null;
         if (link === drag.link) {
             return;
         }
-        this.wires.querySelectorAll('[data-role="wire-group"].is-splice-target').forEach(el => el.classList.remove('is-splice-target'));
+        this.clearSplicePreview();
         drag.link = link;
         if (link) {
-            this.wires.querySelectorAll('[data-role="wire-group"]').forEach(el => {
-                const group = el as SVGGElement;
-                if (this.wireGroupLink(group) === link) {
-                    group.classList.add('is-splice-target');
-                }
+            this.showSplicePreview(link);
+        }
+    }
+
+    private overToolbox(e: PointerEvent): boolean {
+        const toolbox = this.toolbox();
+        if (toolbox.hidden) {
+            return false;
+        }
+        const tb = toolbox.getBoundingClientRect();
+        return e.clientX >= tb.left && e.clientX <= tb.right && e.clientY >= tb.top && e.clientY <= tb.bottom;
+    }
+
+    /**
+     * The line under a canvas point, null over a tile — judged on the layout as it was before a
+     * showing preview moved anything, which is the layout the drop will see.
+     */
+    private spliceLinkAt(px: number, py: number): FlowLink | null {
+        const preview = this.ghostDrag?.preview;
+        const overTile = this.steps.some(s => {
+            const {x, y} = preview?.origin.get(s) ?? s;
+            const size = this.stepSize(s);
+            return px >= x && px <= x + size.w && py >= y && py <= y + size.h;
+        });
+        return overTile ? null : this.linkAt(px, py, 8, preview?.routes);
+    }
+
+    /**
+     * Shows what dropping onto `link` will do before the release: the line is highlighted and, on
+     * an east/south line ({@see splicePlan}), the steps after it move aside and a dashed outline
+     * marks where the new element will land. Nothing is recorded: no dirty state, no undo step.
+     */
+    private showSplicePreview(link: FlowLink): void {
+        const drag = this.ghostDrag;
+        if (!drag) {
+            return;
+        }
+        const plan = this.splicePlan(link);
+        const preview: SplicePreview = {origin: new Map(), routes: this.linkRoutes, spot: null};
+        drag.preview = preview;
+        if (plan) {
+            plan.moved.forEach(s => preview.origin.set(s, {x: s.x, y: s.y}));
+            this.moveSteps(plan.moved, plan.dx, plan.dy);
+            const spot = document.createElement('div');
+            spot.className = 'aaxis-flow-editor__splice-spot';
+            spot.dataset.role = 'splice-spot';
+            spot.style.left = `${plan.spot.x}px`;
+            spot.style.top = `${plan.spot.y}px`;
+            spot.style.width = `${this.tileSize}px`;
+            spot.style.height = `${this.tileSize}px`;
+            this.wires.after(spot); // under the tiles, like the wires
+            preview.spot = spot;
+            if (plan.moved.length) {
+                this.redrawLinks();
+            }
+        }
+        this.wires.querySelectorAll('[data-role="wire-group"]').forEach(el => {
+            const group = el as SVGGElement;
+            if (this.wireGroupLink(group) === link) {
+                group.classList.add('is-splice-target');
+            }
+        });
+    }
+
+    /** Takes a splice preview back: the moved steps return and the lines are drawn as before. */
+    private clearSplicePreview(): void {
+        this.wires.querySelectorAll('[data-role="wire-group"].is-splice-target').forEach(el => el.classList.remove('is-splice-target'));
+        const drag = this.ghostDrag;
+        const preview = drag?.preview;
+        if (!drag || !preview) {
+            return;
+        }
+        drag.preview = null;
+        preview.spot?.remove();
+        if (preview.origin.size) {
+            preview.origin.forEach((pos, step) => {
+                step.x = pos.x;
+                step.y = pos.y;
+                step.el.style.left = `${pos.x}px`;
+                step.el.style.top = `${pos.y}px`;
             });
+            this.redrawLinks();
         }
     }
 
@@ -8302,6 +8441,7 @@ class OntologyFlowEditorComponent extends BaseComponent {
         if (this.ghostDrag) {
             // el is null while a toolbox drag is armed but has not passed the drag threshold.
             this.ghostDrag.el?.remove();
+            this.ghostDrag.preview?.spot?.remove();
             this.ghostDrag = null;
         }
         if (this.linkDrag) {
@@ -8327,6 +8467,7 @@ class OntologyFlowEditorComponent extends BaseComponent {
         mediator.off('page:afterChange', this.onPageAfterChange);
         window.removeEventListener('pointermove', this.onPointerMove);
         window.removeEventListener('pointerup', this.onPointerUp);
+        window.removeEventListener('pointercancel', this.onPointerCancel);
         super.dispose();
     }
 }
