@@ -64,6 +64,9 @@ class Configuration implements ConfigurationInterface
             // Debugger: minutes of INACTIVITY before a stepwise session is terminated (the run
             // gets a flow-exception "debug-timeout" event; 0 disables the timeout).
             'flow_debug_timeout_minutes' => ['type' => 'integer', 'value' => 10],
+            // Events page: seconds between its automatic refreshes while it stays open (0 = off,
+            // values under 10 count as 10 — OntologyEventController::autoRefreshSeconds()).
+            'events_auto_refresh_seconds' => ['type' => 'integer', 'value' => 60],
             // "Invoke PHP" flow step: namespace prefixes whose container services may be called
             // (one per line). The compile-time locator holds EVERY service; this runtime filter
             // decides what flows may actually reach.

@@ -100,6 +100,9 @@ aaxis:
                 debug_timeout:
                     label: 'Debugger inactivity timeout (minutes)'
                     tooltip: 'A stepwise debug session idle longer than this is terminated: the run is closed with a flow-exception event carrying "debug-timeout", and further stepping is refused. 0 disables the timeout.'
+                events_auto_refresh:
+                    label: 'Events page auto-refresh (seconds)'
+                    tooltip: 'While the flow Events page stays open it refreshes by itself every this many seconds, fetching only the runs that started or changed since. A browser tab in the background skips it and refreshes as soon as it is shown again. 0 turns it off; values under 10 count as 10.'
                 debug_autoclose:
                     label: 'Debugger auto-close (seconds)'
                     tooltip: 'A FINISHED debug pane dismisses itself after this many seconds, with a countdown bar under the buttons. 0 keeps it open until closed manually.'

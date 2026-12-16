@@ -25,13 +25,33 @@ use Symfony\Component\Routing\Attribute\Route;
  */
 class OntologyEventController extends AbstractController
 {
+    /** Seconds between the page's automatic refreshes when the setting is left empty. */
+    public const int AUTO_REFRESH_DEFAULT_SECONDS = 60;
+    /** The shortest interval honoured: a smaller setting would only hammer the list endpoint. */
+    public const int AUTO_REFRESH_MIN_SECONDS = 10;
+
     // Exposed: the Flows list's "View events" generates it from TypeScript.
     #[Route(path: '/events', name: 'aaxis_ontology_events', options: ['expose' => true])]
     #[Template('@AaxisOntology/Event/index.html.twig')]
     #[Acl(id: 'aaxis_ontology_event_view', type: 'entity', class: OntologyFlowEvent::class, permission: 'VIEW')]
     public function indexAction(): array
     {
-        return [];
+        return ['autoRefreshSeconds' => $this->autoRefreshSeconds()];
+    }
+
+    /**
+     * aaxis_ontology.events_auto_refresh_seconds as the page uses it: 0 (or less) turns the timer
+     * off, an empty setting means the default, anything else is at least the minimum.
+     */
+    private function autoRefreshSeconds(): int
+    {
+        $setting = $this->container->get(ConfigManager::class)->get('aaxis_ontology.events_auto_refresh_seconds');
+        if ($setting === null || $setting === '') {
+            return self::AUTO_REFRESH_DEFAULT_SECONDS;
+        }
+        $seconds = (int) $setting;
+
+        return $seconds <= 0 ? 0 : max(self::AUTO_REFRESH_MIN_SECONDS, $seconds);
     }
 
     /**

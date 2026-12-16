@@ -51,9 +51,35 @@ class OntologyEventControllerTest extends TestCase
         return $entity;
     }
 
-    public function testTheIndexPageHasNoData(): void
+    public function testTheIndexPageRefreshesEveryMinuteByDefault(): void
     {
-        self::assertSame([], $this->controller->indexAction());
+        self::assertSame(['autoRefreshSeconds' => 60], $this->controller->indexAction());
+    }
+
+    /**
+     * @dataProvider autoRefreshSettings
+     */
+    public function testTheAutoRefreshSetting(mixed $setting, int $seconds): void
+    {
+        $this->config['aaxis_ontology.events_auto_refresh_seconds'] = $setting;
+
+        self::assertSame(['autoRefreshSeconds' => $seconds], $this->controller->indexAction());
+    }
+
+    /**
+     * @return array<string, array{mixed, int}>
+     */
+    public static function autoRefreshSettings(): array
+    {
+        return [
+            'empty = the default' => ['', 60],
+            'zero = off' => [0, 0],
+            'negative = off' => [-5, 0],
+            'under the minimum' => [3, 10],
+            'the minimum' => [10, 10],
+            'two minutes' => [120, 120],
+            'a numeric string' => ['90', 90],
+        ];
     }
 
     // --- list: the run index -------------------------------------------------------------------

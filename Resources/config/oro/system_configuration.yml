@@ -188,6 +188,14 @@ system_configuration:
                 tooltip: aaxis.ontology.config.flows.debug_timeout.tooltip
                 required: false
 
+        aaxis_ontology.events_auto_refresh_seconds:
+            data_type: integer
+            type: Symfony\Component\Form\Extension\Core\Type\IntegerType
+            options:
+                label: aaxis.ontology.config.flows.events_auto_refresh.label
+                tooltip: aaxis.ontology.config.flows.events_auto_refresh.tooltip
+                required: false
+
         aaxis_ontology.invoke_php_namespaces:
             data_type: string
             type: Symfony\Component\Form\Extension\Core\Type\TextareaType
@@ -434,6 +442,7 @@ system_configuration:
                                             - aaxis_ontology.flow_editor_step_size_factor
                                             - aaxis_ontology.flow_debug_autoclose_seconds
                                             - aaxis_ontology.flow_debug_timeout_minutes
+                                            - aaxis_ontology.events_auto_refresh_seconds
                                             - aaxis_ontology.invoke_php_namespaces
                             aaxis_ontology_api:
                                 priority: 80

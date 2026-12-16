@@ -5,7 +5,8 @@
 {% block content %}
     <div class="layout-content">
         <div class="content"
-             data-page-component-module="aaxisontology/js/app/components/event-component">
+             data-page-component-module="aaxisontology/js/app/components/event-component"
+             data-page-component-options="{{ {autoRefreshSeconds: autoRefreshSeconds}|json_encode }}">
 
             <div class="container-fluid page-title">
                 <div class="aaxis-ontology-sys__titlebar">

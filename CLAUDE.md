@@ -1847,6 +1847,18 @@ dialog's 84vh cap, and GROWS when the user drags the resize handle) and **view f
 click filters in place. Grid actions that NAVIGATE (entity → Data View, system → Entities, flow →
 editor, the Add Flow button) honor cmd/ctrl+click too, via the grid's `navigateTo` helper (see
 oro-common's CLAUDE.md).
+**AUTO-REFRESH** (2026-11-30): while the page stays open it calls `load()` (the incremental
+`?since=<cursor>` Refresh) every `aaxis_ontology.events_auto_refresh_seconds` (System
+Configuration → Ontology → Flows; default 60). `OntologyEventController::autoRefreshSeconds()`
+turns the setting into the twig option `autoRefreshSeconds`: empty = 60, ≤ 0 = off, otherwise at
+least `AUTO_REFRESH_MIN_SECONDS` (10). The component arms ONE `setTimeout` after every load
+(manual Refresh included, so the countdown restarts) and clears it when a load starts — requests
+never stack; a load in flight is not doubled (`loading`). A timer that comes due while the tab
+is HIDDEN only sets `refreshWhenShown`, and the document `visibilitychange` handler
+(`.aaxisOntologyEvent`, removed in dispose with the timer) refreshes once it is visible again. The
+Refresh button's title/aria-label name the interval (`auto_refresh_title`). Only the grid BODY
+re-renders (`DataGrid.setRows`), so open filters and the column menu are untouched; the run-events
+popup is not refreshed.
 GOTCHA: the queue consumers are LONG-RUNNING php processes — they keep executing the old code until
 restarted, so a change here needs `oro:message-queue:consume` restarted (plus a cache clear for the
 container, since the processor's constructor arguments changed).

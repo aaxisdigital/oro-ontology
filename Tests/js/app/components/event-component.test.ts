@@ -30,10 +30,10 @@ describe('OntologyEventComponent', () => {
         window.history.replaceState({}, '', '/');
     });
 
-    function mount(records: any[] = [run()], routes: Record<string, any> = {}) {
+    function mount(records: any[] = [run()], routes: Record<string, any> = {}, options: Record<string, unknown> = {}) {
         $el = pageElement();
         const fetchSpy = stubFetch({[LIST_URL]: jsonResponse({records}), ...routes});
-        const component: any = new (EventComponent as any)({_sourceElement: $el});
+        const component: any = new (EventComponent as any)({_sourceElement: $el, ...options});
 
         return {component, fetchSpy, grid: FakeGrid.instances[0]};
     }
@@ -561,6 +561,147 @@ describe('OntologyEventComponent', () => {
 
             expect(dialog.$content.find('.aaxis-json-note')).toHaveLength(0);
             expect(messenger.notificationFlashMessage).toHaveBeenCalledWith('error', 'aaxis.ontology.event_view.load_error');
+        });
+    });
+
+    describe('auto refresh', () => {
+        let visibility: DocumentVisibilityState;
+
+        beforeEach(() => {
+            vi.useFakeTimers({toFake: ['setTimeout', 'clearTimeout']});
+            visibility = 'visible';
+            Object.defineProperty(document, 'visibilityState', {configurable: true, get: () => visibility});
+        });
+
+        afterEach(() => {
+            vi.useRealTimers();
+            delete (document as any).visibilityState;
+        });
+
+        const listCalls = (spy: any): string[] => spy.mock.calls.map((c: any[]) => c[0]).filter((u: string) => u.includes(LIST_URL));
+
+        function mountCounting(autoRefreshSeconds?: number) {
+            let call = 0;
+            return mount(undefined, {[LIST_URL]: () => jsonResponse({records: [run()], cursor: `C${++call}`, incremental: call > 1})},
+                autoRefreshSeconds === undefined ? {} : {autoRefreshSeconds});
+        }
+
+        it('refreshes by itself every interval, asking only for what changed since', async () => {
+            const {fetchSpy, grid} = mountCounting(60);
+            await flush();
+
+            vi.advanceTimersByTime(59_999);
+            expect(listCalls(fetchSpy)).toEqual([LIST_URL]);
+            vi.advanceTimersByTime(1);
+            await flush();
+            vi.advanceTimersByTime(60_000);
+            await flush();
+
+            expect(listCalls(fetchSpy)).toEqual([LIST_URL, `${LIST_URL}?since=C1`, `${LIST_URL}?since=C2`]);
+            expect(grid.setRows).toHaveBeenCalledTimes(3);
+        });
+
+        it('restarts the countdown after a manual Refresh', async () => {
+            const {fetchSpy} = mountCounting(60);
+            await flush();
+
+            vi.advanceTimersByTime(30_000);
+            $el.find('[data-role="refresh"]').trigger('click');
+            await flush();
+            vi.advanceTimersByTime(59_999);
+            expect(listCalls(fetchSpy)).toHaveLength(2);
+            vi.advanceTimersByTime(1);
+            expect(listCalls(fetchSpy)).toHaveLength(3);
+        });
+
+        it('waits for a load still in flight, and keeps going after one that failed', async () => {
+            let answer: (value: any) => void = () => undefined;
+            let call = 0;
+            const {fetchSpy} = mount(undefined, {[LIST_URL]: () => {
+                call++;
+                if (call === 1) {
+                    return new Promise(resolve => {
+                        answer = resolve;
+                    });
+                }
+                return call === 2 ? Promise.reject(new Error('down')) : jsonResponse({records: []});
+            }}, {autoRefreshSeconds: 60});
+
+            vi.advanceTimersByTime(300_000);
+            expect(listCalls(fetchSpy)).toHaveLength(1);
+
+            answer(jsonResponse({records: []}));
+            await flush();
+            vi.advanceTimersByTime(60_000);
+            await flush();
+            expect(messenger.notificationFlashMessage).toHaveBeenCalledWith('error', 'aaxis.ontology.event_view.load_error');
+            vi.advanceTimersByTime(60_000);
+            expect(listCalls(fetchSpy)).toHaveLength(3);
+        });
+
+        it('skips a hidden tab and refreshes as soon as it is shown again', async () => {
+            const {fetchSpy} = mountCounting(60);
+            await flush();
+
+            visibility = 'hidden';
+            vi.advanceTimersByTime(180_000);
+            expect(listCalls(fetchSpy)).toHaveLength(1);
+
+            visibility = 'visible';
+            document.dispatchEvent(new Event('visibilitychange'));
+            await flush();
+            expect(listCalls(fetchSpy)).toHaveLength(2);
+
+            // Shown again before the next interval is up: nothing extra.
+            visibility = 'hidden';
+            document.dispatchEvent(new Event('visibilitychange'));
+            visibility = 'visible';
+            document.dispatchEvent(new Event('visibilitychange'));
+            expect(listCalls(fetchSpy)).toHaveLength(2);
+        });
+
+        it('is off without an interval (or with 0), and leaves the Refresh tooltip alone', async () => {
+            for (const seconds of [undefined, 0]) {
+                const {fetchSpy, component} = mountCounting(seconds);
+                await flush();
+                vi.advanceTimersByTime(600_000);
+
+                expect(listCalls(fetchSpy)).toHaveLength(1);
+                expect($el.find('[data-role="refresh"]').attr('title')).toBeUndefined();
+                component.dispose();
+                $el.remove();
+            }
+        });
+
+        it('names the interval on the Refresh button', () => {
+            const {component} = mountCounting(60);
+
+            expect($el.find('[data-role="refresh"]').attr('title')).toBe('aaxis.ontology.event_view.auto_refresh_title');
+            expect($el.find('[data-role="refresh"]').attr('aria-label')).toBe('aaxis.ontology.event_view.auto_refresh_title');
+            expect([45_000, 60_000, 150_000, 600_000].map(ms => component.humanizeInterval(ms)))
+                .toEqual(['45 s', '1 min', '2 min 30 s', '10 min']);
+        });
+
+        it('stops with the page', async () => {
+            const {fetchSpy, component} = mountCounting(60);
+            await flush();
+
+            component.dispose();
+            vi.advanceTimersByTime(600_000);
+            visibility = 'visible';
+            document.dispatchEvent(new Event('visibilitychange'));
+
+            expect(listCalls(fetchSpy)).toHaveLength(1);
+        });
+
+        it('arms nothing when the page goes away during a load', async () => {
+            const {fetchSpy, component} = mountCounting(60);
+
+            component.dispose();
+            await flush();
+            vi.advanceTimersByTime(600_000);
+
+            expect(listCalls(fetchSpy)).toHaveLength(1);
         });
     });
 

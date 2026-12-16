@@ -10,6 +10,8 @@ import {writeClipboard} from '../widgets/clipboard';
 
 interface OntologyEventOptions {
     _sourceElement: any;
+    /** Seconds between automatic refreshes while the page stays open (0 = off). */
+    autoRefreshSeconds?: number;
 }
 
 /** One ROW PER RUN (flow uuid) — aggregated server-side from aaxis_ontology_flow_events. */
@@ -45,6 +47,10 @@ const BOUNDARY_EVENTS = new Set(['flow-start', 'flow-finish', 'flow-exception'])
  * name, uuid, started/finished (the flow-start and flow-finish/flow-exception event times),
  * elapsed, and the run's event count. Row actions: "view events" (a popup listing the run's
  * events datetime ASC with their payloads) and "view flow" (opens the flow editor).
+ *
+ * The page refreshes by itself every `autoRefreshSeconds` (System Configuration → Flows): the
+ * countdown restarts after every load, manual Refresh included, and a hidden browser tab skips
+ * it, refreshing once it is shown again.
  */
 class OntologyEventComponent extends BaseComponent {
     private $el!: any;
@@ -54,12 +60,23 @@ class OntologyEventComponent extends BaseComponent {
     private runs!: Map<string, FlowRunRecord>;
     /** The server's cursor from the last answer: Refresh asks only for runs changed after it. */
     private cursor!: string | null;
+    /** A list request is in flight (the timer never stacks a second one). */
+    private loading!: boolean;
+    /** Milliseconds between automatic refreshes (0 = off). */
+    private autoRefreshMs!: number;
+    private autoRefreshTimer!: number | null;
+    /** The timer came due while the tab was hidden: refresh when it is shown again. */
+    private refreshWhenShown!: boolean;
 
     initialize(options: OntologyEventOptions): void {
         this.$el = options._sourceElement;
         this.uuidFilterApplied = false;
         this.runs = new Map();
         this.cursor = null;
+        this.loading = false;
+        this.autoRefreshMs = Math.max(0, Number(options.autoRefreshSeconds ?? 0) || 0) * 1000;
+        this.autoRefreshTimer = null;
+        this.refreshWhenShown = false;
 
         const actions: GridAction[] = [
             {
@@ -127,6 +144,11 @@ class OntologyEventComponent extends BaseComponent {
         this.grid.mount(this.$el.find('[data-role="list"]'));
 
         bindGridToolbar(this.$el, 'aaxisOntologyEvent', () => this.load(), () => this.grid);
+        if (this.autoRefreshMs > 0) {
+            const title = __('aaxis.ontology.event_view.auto_refresh_title', {interval: this.humanizeInterval(this.autoRefreshMs)});
+            this.$el.find('[data-role="refresh"]').attr({title, 'aria-label': title});
+            $(document).on('visibilitychange.aaxisOntologyEvent', () => this.onVisibilityChange());
+        }
 
         this.load();
     }
@@ -145,6 +167,11 @@ class OntologyEventComponent extends BaseComponent {
      * the rows already shown — new runs appear, running ones update, nothing is re-sent.
      */
     private load(): void {
+        if (this.loading) {
+            return;
+        }
+        this.loading = true;
+        this.clearAutoRefresh();
         this.setBusy(true);
         const params = this.cursor !== null ? {since: this.cursor} : {};
         fetch(routing.generate('aaxis_ontology_event_list', params), {credentials: 'same-origin'})
@@ -164,7 +191,54 @@ class OntologyEventComponent extends BaseComponent {
                 this.applyUuidFromUrl();
             })
             .catch(() => messenger.notificationFlashMessage('error', __('aaxis.ontology.event_view.load_error')))
-            .finally(() => this.setBusy(false));
+            .finally(() => {
+                this.loading = false;
+                this.setBusy(false);
+                this.scheduleAutoRefresh();
+            });
+    }
+
+    /** Arms the next automatic refresh, a full interval from now (none when it is off). */
+    private scheduleAutoRefresh(): void {
+        this.clearAutoRefresh();
+        if (this.autoRefreshMs > 0 && !this.disposed) {
+            this.autoRefreshTimer = window.setTimeout(() => this.autoRefresh(), this.autoRefreshMs);
+        }
+    }
+
+    private clearAutoRefresh(): void {
+        if (this.autoRefreshTimer !== null) {
+            window.clearTimeout(this.autoRefreshTimer);
+            this.autoRefreshTimer = null;
+        }
+    }
+
+    /** The interval is up: refresh now — or, while the tab is hidden, as soon as it is shown. */
+    private autoRefresh(): void {
+        this.autoRefreshTimer = null;
+        if (document.visibilityState === 'hidden') {
+            this.refreshWhenShown = true;
+            return;
+        }
+        this.load();
+    }
+
+    private onVisibilityChange(): void {
+        if (document.visibilityState !== 'hidden' && this.refreshWhenShown) {
+            this.refreshWhenShown = false;
+            this.load();
+        }
+    }
+
+    /** "1 min", "45 s", "2 min 30 s" — the refresh button's tooltip. */
+    private humanizeInterval(ms: number): string {
+        const total = Math.round(ms / 1000);
+        const minutes = Math.floor(total / 60);
+        const seconds = total % 60;
+        if (minutes === 0) {
+            return `${seconds} s`;
+        }
+        return seconds === 0 ? `${minutes} min` : `${minutes} min ${seconds} s`;
     }
 
     /**
@@ -386,6 +460,8 @@ class OntologyEventComponent extends BaseComponent {
             return;
         }
         this.$el.off('.aaxisOntologyEvent');
+        $(document).off('.aaxisOntologyEvent');
+        this.clearAutoRefresh();
         if (this.grid) {
             this.grid.dispose();
         }
