@@ -28,6 +28,13 @@ const KEYWORDS = new Set([
 const CONSTANTS = new Set(['true', 'false', 'null']);
 /** After one of these (spaces and tabs skipped) a `/` opens a regex, as in Lexer::isRegexContext. */
 const REGEX_AFTER = new Set(['(', '[', '{', ',', ':', '=', '>', '<', '+', '-', '*', '/', '!', '&', '|', '~', ';']);
+/**
+ * … or after the `match` / `matches` KEYWORD (`s match /(\d+)/`, `case m matches /x/`), read from
+ * the last 8 characters up to it — the lexer's own test. `rematch`, `payload.matches` and `$match`
+ * are values, so a `/` after them stays a division. The `\n?` copies PHP: its `$` also matches
+ * before a final newline, so a line ENDING in the keyword makes a `/` starting the next a regex.
+ */
+const REGEX_AFTER_KEYWORD = /(?:^|[^\w.$])match(?:es)?\n?$/;
 const TWO_CHAR_OPERATORS = new Set(['++', '--', '>=', '<=', '==', '!=', '->', '=>', '~=', '..', '.*', '::']);
 const SINGLE_CHAR_OPERATORS = new Set('+-*/%><,:.@#|&?~!='.split(''));
 const OPENERS: Record<string, string> = {'(': ')', '[': ']', '{': '}'};
@@ -47,7 +54,8 @@ function regexContext(code: string, at: number): boolean {
         prev--;
     }
 
-    return prev < 0 || REGEX_AFTER.has(code[prev]);
+    return prev < 0 || REGEX_AFTER.has(code[prev])
+        || REGEX_AFTER_KEYWORD.test(code.slice(Math.max(0, prev - 7), prev + 1));
 }
 
 /** The end (exclusive) of a quoted string starting at `at`, or -1 when it never closes. */

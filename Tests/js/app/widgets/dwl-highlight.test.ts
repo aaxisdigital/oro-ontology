@@ -55,11 +55,22 @@ describe('tokenizeDwl', () => {
         ]);
     });
 
-    it('reads it as a division after a name or a line break, exactly like the lexer', () => {
-        // The engine's own lexer gives Divide here too (checked against Dwl/Language/Lexer.php).
-        expect(kinds('x matches /ab/')).toEqual([
-            ['identifier', 'x'], ['keyword', 'matches'], ['operator', '/'], ['identifier', 'ab'], ['operator', '/']
-        ]);
+    it('reads it as a regex after the match / matches keyword, like the lexer since f9f9eeb', () => {
+        expect(kinds('x matches /ab/')).toEqual([['identifier', 'x'], ['keyword', 'matches'], ['regex', '/ab/']]);
+        expect(kinds('s match /(\\d+)/')).toEqual([['identifier', 's'], ['keyword', 'match'], ['regex', '/(\\d+)/']]);
+        expect(kinds('case m matches /x/')).toEqual([['keyword', 'case'], ['identifier', 'm'], ['keyword', 'matches'], ['regex', '/x/']]);
+        // The lexer's PHP `$` also matches before a final newline: a line ENDING in the keyword
+        // makes the next line's "/" a regex — but not with a space or \r before the break.
+        expect(kinds('x match\n/re/').slice(-1)).toEqual([['regex', '/re/']]);
+        expect(kinds('x match \n/re/').slice(-3)).toEqual([['operator', '/'], ['identifier', 're'], ['operator', '/']]);
+    });
+
+    it('reads it as a division after any other name or a line break, exactly like the lexer', () => {
+        const division = (name: string): any[] => [['identifier', name], ['operator', '/'], ['number', '2']];
+        expect(kinds('rematch / 2')).toEqual(division('rematch'));
+        expect(kinds('total / 2')).toEqual(division('total'));
+        expect(kinds('payload.matches / 2').slice(-2)).toEqual([['operator', '/'], ['number', '2']]);
+        expect(kinds('$match / 2').slice(-2)).toEqual([['operator', '/'], ['number', '2']]);
         expect(kinds('a\n/re/')).toEqual([['identifier', 'a'], ['operator', '/'], ['identifier', 're'], ['operator', '/']]);
     });
 
