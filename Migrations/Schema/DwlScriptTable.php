@@ -7,7 +7,7 @@ namespace Aaxis\Bundle\OntologyBundle\Migrations\Schema;
 use Doctrine\DBAL\Schema\Schema;
 
 /**
- * aaxis_ontology_dwl_script — the Data Playground's saved scripts
+ * aaxis_ontology_dwl_script — the DWL Library's saved scripts
  * ({@see \Aaxis\Bundle\OntologyBundle\Entity\OntologyDwlScript}): owner, name (unique per owner),
  * the DWL source and the playground metadata (public flag, the default INPUTS — jsonb
  * `[{entityId, name}]` — and the default max rows). Shared by the installer and the v1_16

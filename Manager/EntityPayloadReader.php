@@ -12,7 +12,7 @@ use Doctrine\Persistence\ManagerRegistry;
 
 /**
  * The record payloads a DWL playground run reads — shared by the Entities grid's DWL popup and the
- * Data Playground page, so both read (and count) an entity's records the same way, and the way a
+ * DWL Library page, so both read (and count) an entity's records the same way, and the way a
  * flow's Entity Read does:
  * - INTERNAL-system entities (an Oro entity class) from the Oro table itself
  *   ({@see OroEntityReader::readAll()} — the configured attributes, or every scalar column);

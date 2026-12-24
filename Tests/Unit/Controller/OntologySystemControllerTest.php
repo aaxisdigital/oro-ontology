@@ -65,11 +65,11 @@ class OntologySystemControllerTest extends TestCase
         $response = $this->controller->listAction();
 
         self::assertSame([
-            ['id' => 1, 'name' => 'ERP', 'enabled' => true, 'external' => true, 'entityCount' => 3, 'recordCount' => 40, 'flowCount' => 0],
-            ['id' => 2, 'name' => 'CRM', 'enabled' => true, 'external' => true, 'entityCount' => 1, 'recordCount' => 0, 'flowCount' => 0],
+            ['id' => 1, 'name' => 'ERP', 'enabled' => true, 'external' => true, 'entityCount' => 3, 'recordCount' => 40],
+            ['id' => 2, 'name' => 'CRM', 'enabled' => true, 'external' => true, 'entityCount' => 1, 'recordCount' => 0],
             // Internal: the record total is summed from the OroCommerce tables (the unreadable one counts 0),
             // and a system with no entity row counts 0 entities.
-            ['id' => 3, 'name' => 'OroCommerce', 'enabled' => true, 'external' => false, 'entityCount' => 0, 'recordCount' => 25, 'flowCount' => 0],
+            ['id' => 3, 'name' => 'OroCommerce', 'enabled' => true, 'external' => false, 'entityCount' => 0, 'recordCount' => 25],
         ], ControllerKit::decode($response)['systems']);
     }
 

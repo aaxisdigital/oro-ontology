@@ -1246,12 +1246,12 @@
     }
 }
 
-// --- Data Playground page (data-playground-component.ts) -----------------------------------------
+// --- DWL Library page (dwl-library-component.ts) -----------------------------------------
 // Saved scripts on the left (~20%), the selected script on the right: the top row (name, INPUT
 // chips with their dropdown, Public, actions), the code and the result row (status, Max rows, Run,
 // Save as…) over the result. The component sizes the root to the window below the title; the code
 // and the result share the height that is left.
-.aaxis-dwl-pg {
+.aaxis-dwl-lib {
     display: flex;
     gap: 14px;
     min-height: 420px;
@@ -2996,6 +2996,9 @@
     }
 
     &__toolbox-section-title {
+        // The whole title (label or +/-) expands / collapses its section.
+        cursor: pointer;
+        user-select: none;
         display: flex;
         align-items: center;
         justify-content: space-between;
@@ -3286,6 +3289,16 @@
         box-shadow: 0 0 0 1.5px rgba(192, 57, 43, 0.35);
     }
 
+    // An element that no longer exists (a type the toolbox does not offer): dashed, its icon red.
+    &__step.is-broken {
+        border-style: dashed;
+        background: #fdf2f1;
+
+        .aaxis-flow-editor__step-icon {
+            color: #c0392b;
+        }
+    }
+
     // Debug / Run Now marks, distinct from the blue selection. Declared in priority order, so
     // the later one wins on a tile carrying two.
     // EXECUTED steps (light green): marks accumulate as the run advances and stay until the
@@ -3348,6 +3361,15 @@
             background: rgba(253, 236, 234, 0.6);
         }
 
+        // RUNNING (debug): entered, and its invoker has not completed yet — every iteration of a
+        // Foreach Loop over it. Light green (is-debug-executed) only once the run is over.
+        &.is-debug-running {
+            border-style: solid;
+            border-color: #d97706;
+            background: rgba(255, 237, 213, 0.7);
+            box-shadow: 0 0 0 2px rgba(217, 119, 6, 0.25);
+        }
+
         &.is-empty > .aaxis-flow-editor__inner-hint {
             display: flex;
         }
@@ -3405,6 +3427,22 @@
             stroke-width: 1.5;
             stroke-dasharray: 5 4;
         }
+    }
+
+    // A running Foreach Loop's position, centred inside the box's bottom edge.
+    &__inner-progress {
+        position: absolute;
+        left: 8px;
+        right: 8px;
+        bottom: 8px;
+        text-align: center;
+        font-size: 11px;
+        font-weight: 600;
+        color: #9a4a06;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        pointer-events: none;
     }
 
     &__inner-hint {

@@ -13,8 +13,8 @@ vi.mock('aaxiscommon/js/app/widgets/record-form-modal', async () => (await impor
 const LIST_URL = '/aaxis_ontology_system_list';
 
 const SYSTEMS = [
-    {id: 1, name: 'ERP', enabled: true, external: true, entityCount: 3, recordCount: 40, flowCount: 0},
-    {id: 2, name: 'OroCommerce', enabled: true, external: false, entityCount: 1, recordCount: 9, flowCount: 0}
+    {id: 1, name: 'ERP', enabled: true, external: true, entityCount: 3, recordCount: 40},
+    {id: 2, name: 'OroCommerce', enabled: true, external: false, entityCount: 1, recordCount: 9}
 ];
 
 describe('OntologySystemComponent', () => {
@@ -45,7 +45,7 @@ describe('OntologySystemComponent', () => {
 
             expect(grid.mount).toHaveBeenCalledWith($el.find('[data-role="list"]'));
             expect(grid.options.columns.map((c: any) => c.key)).toEqual(
-                ['name', 'entityCount', 'recordCount', 'flowCount', 'external', 'enabled']
+                ['name', 'entityCount', 'recordCount', 'external', 'enabled']
             );
             expect(grid.options.gridKey).toBe('ontology-system');
             expect(grid.options.urlState).toBe(true);

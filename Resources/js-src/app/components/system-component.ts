@@ -23,8 +23,6 @@ interface SystemRecord {
     entityCount: number;
     /** Total records held by all the system's entities (ontology data, or OroCommerce tables if internal). */
     recordCount: number;
-    /** How many flows depend on this system's entities (not implemented yet — currently 0). */
-    flowCount: number;
 }
 
 /**
@@ -59,7 +57,6 @@ class OntologySystemComponent extends BaseComponent {
                 {key: 'name', label: __('aaxis.ontology.system.name.label'), type: 'text'},
                 {key: 'entityCount', label: __('aaxis.ontology.system.entity_count.label'), type: 'number', width: '120px'},
                 {key: 'recordCount', label: __('aaxis.ontology.system.record_count.label'), type: 'number', width: '120px'},
-                {key: 'flowCount', label: __('aaxis.ontology.system.flow_count.label'), type: 'number', width: '110px'},
                 {key: 'external', label: __('aaxis.ontology.system.external.label'), type: 'boolean', width: '120px'},
                 {key: 'enabled', label: __('aaxis.ontology.system.enabled.label'), type: 'boolean', width: '120px'}
             ],

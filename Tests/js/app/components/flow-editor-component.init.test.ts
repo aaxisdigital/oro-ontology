@@ -127,7 +127,6 @@ describe('OntologyFlowEditorComponent — loading a flow', () => {
         ['an array', []],
         ['an outdated version', {...design([trigger]), version: 1}],
         ['steps that are not a list', {version: 2, steps: {}}],
-        ['an unknown step type', design([st('x', 'mystery', 'x', 0, 0)])],
         ['a null step', design([null])],
         ['an empty id', design([st('', 'logger', 'x', 0, 0)])],
         ['duplicate ids', design([logger, {...logger, name: 'other'}])],
@@ -154,6 +153,26 @@ describe('OntologyFlowEditorComponent — loading a flow', () => {
 
         expect(messenger.notificationFlashMessage).toHaveBeenCalledWith('warning', 'aaxis.ontology.flow_editor.design_corrupted');
         expect(tileNames()).toEqual([]);
+    });
+
+    it('shows a step of a type that no longer exists as a broken element, not a corrupted design', () => {
+        createEditor({flow: flowRecord(3, 'Old', [
+            st('t', 'cron', 'tick', 0, 0, {enabled: true}),
+            st('m', 'ms_teams', 'teams', 200, 0, {message: 'x', webhook: 'https://a.b'})
+        ], [{from: 't', fromPort: 0, to: 'm'}])});
+
+        expect(messenger.notificationFlashMessage).not.toHaveBeenCalledWith('warning', 'aaxis.ontology.flow_editor.design_corrupted');
+        expect(tileNames()).toEqual(['tick', 'teams']);
+        const broken = tile('teams');
+        expect(broken.classList.contains('is-broken')).toBe(true);
+        expect(broken.classList.contains('is-config-invalid')).toBe(true);
+        expect(broken.querySelector('.aaxis-flow-editor__step-icon')!.className).toContain('fa-chain-broken');
+        expect(broken.title).toBe('teams (aaxis.ontology.flow_editor.broken_element_label)');
+
+        // Its popup only says what happened.
+        broken.dispatchEvent(new MouseEvent('dblclick', {bubbles: true}));
+        expect($('[data-role="broken-element"]').text()).toBe('aaxis.ontology.flow_editor.broken_element_hint');
+        expect($('[data-role="log-event"]')).toHaveLength(0);
     });
 
     it('accepts a design without links and restores the sub-flow start marker', () => {

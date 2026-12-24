@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 namespace Aaxis\Bundle\OntologyBundle\Tests\Unit\Controller;
 
-use Aaxis\Bundle\OntologyBundle\Controller\OntologyDataPlaygroundController;
+use Aaxis\Bundle\OntologyBundle\Controller\OntologyDwlLibraryController;
 use Aaxis\Bundle\OntologyBundle\Dwl\DwlTransformer;
 use Aaxis\Bundle\OntologyBundle\Entity\OntologyData;
 use Aaxis\Bundle\OntologyBundle\Entity\OntologyDwlScript;
@@ -20,17 +20,17 @@ use PHPUnit\Framework\MockObject\MockObject;
 use PHPUnit\Framework\TestCase;
 use Symfony\Component\HttpFoundation\Request;
 
-final class OntologyDataPlaygroundControllerTest extends TestCase
+final class OntologyDwlLibraryControllerTest extends TestCase
 {
     private const string VIEW_DATA = 'VIEW|entity:' . OntologyData::class;
     private const string VIEW_ENTITIES = 'VIEW|entity:' . OntologyEntity::class;
-    private const string KEY = 'aaxis.ontology.data_playground.';
+    private const string KEY = 'aaxis.ontology.dwl_library.';
 
     private ControllerKit $kit;
     private DwlScriptManager&MockObject $scripts;
     private DwlTransformer&MockObject $dwl;
     private DwlScriptGuard&MockObject $guard;
-    private OntologyDataPlaygroundController $controller;
+    private OntologyDwlLibraryController $controller;
     private User $user;
 
     protected function setUp(): void
@@ -49,7 +49,7 @@ final class OntologyDataPlaygroundControllerTest extends TestCase
         $this->kit->set(DwlScriptGuard::class, $this->guard);
         $this->kit->set(BucketEntityDataStore::class, $store);
         $this->kit->set(DwlOutputFormatter::class, new DwlOutputFormatter());
-        $this->controller = $this->kit->wire(new OntologyDataPlaygroundController());
+        $this->controller = $this->kit->wire(new OntologyDwlLibraryController());
         $this->user = self::user(3);
         $this->kit->user = $this->user;
     }
@@ -367,7 +367,7 @@ final class OntologyDataPlaygroundControllerTest extends TestCase
 
     public function testItSubscribesToTheServicesItUses(): void
     {
-        $services = OntologyDataPlaygroundController::getSubscribedServices();
+        $services = OntologyDwlLibraryController::getSubscribedServices();
 
         foreach ([DwlScriptManager::class, DwlTransformer::class, DwlScriptGuard::class, BucketEntityDataStore::class, DwlOutputFormatter::class] as $service) {
             self::assertContains($service, $services);

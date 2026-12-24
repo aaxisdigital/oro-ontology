@@ -624,11 +624,11 @@ describe('OntologyFlowEditorComponent — simple step settings', () => {
         expect(tile('ev').classList.contains('is-config-invalid')).toBe(true);
     });
 
-    it('configures an MS Teams message variable and an https webhook', () => {
-        const editor = editorWith(st('m', 'ms_teams', 'teams', 300, 0));
+    it('configures an Power Automate Webhook message variable and an https webhook', () => {
+        const editor = editorWith(st('m', 'power_automate_webhook', 'teams', 300, 0));
         openSettings('teams');
 
-        field('msteams_message_label').val(' summary ');
+        field('power_automate_message_label').val(' summary ');
         $('.aaxis-flow-editor__settings textarea').val(' https://x.powerplatform.com/hook ');
         confirmSettings();
 
@@ -641,12 +641,12 @@ describe('OntologyFlowEditorComponent — simple step settings', () => {
         ['no webhook', 'm', ''],
         ['a plain-http webhook', 'm', 'http://example.com'],
         ['a malformed webhook', 'm', 'not a url']
-    ])('marks MS Teams red with %s', (_label, message, webhook) => {
-        editorWith(st('m', 'ms_teams', 'teams', 300, 0, {message: 'x', webhook: 'https://a.b'}));
+    ])('marks Power Automate Webhook red with %s', (_label, message, webhook) => {
+        editorWith(st('m', 'power_automate_webhook', 'teams', 300, 0, {message: 'x', webhook: 'https://a.b'}));
         openSettings('teams');
-        expect(field('msteams_message_label').val()).toBe('x');
+        expect(field('power_automate_message_label').val()).toBe('x');
 
-        field('msteams_message_label').val(message);
+        field('power_automate_message_label').val(message);
         $('.aaxis-flow-editor__settings textarea').val(webhook);
         confirmSettings();
 

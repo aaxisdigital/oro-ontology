@@ -110,6 +110,25 @@ class FlowStepValidator
     }
 
     /**
+     * Why a raw step list cannot be saved because of an element that no longer exists (a type
+     * this version does not know, e.g. the old `ms_teams`) — null when every type is known. The
+     * editor shows such a step as a broken tile; it must be removed before the flow is saved.
+     */
+    public function unknownTypeError(mixed $raw): ?string
+    {
+        foreach (\is_array($raw) ? $raw : [] as $step) {
+            $type = \is_array($step) ? ($step['type'] ?? null) : null;
+            if (\is_string($type) && !\in_array($type, OntologyFlow::STEP_TYPES, true)) {
+                $name = \is_string($step['name'] ?? null) ? trim($step['name']) : $type;
+
+                return $this->trans('unknown_step_type', ['{{ name }}' => $name, '{{ type }}' => $type]);
+            }
+        }
+
+        return null;
+    }
+
+    /**
      * Every problem with an already-normalized step list, as translated messages (empty = valid) —
      * structural problems plus every per-step one. This FULL bar still gates imports and RUNS
      * ({@see FlowDebugExecutor}); saving is gentler ({@see structuralErrors}): incomplete steps may
@@ -194,7 +213,9 @@ class FlowStepValidator
             ) {
                 $stepFields['expression'] = $errors[$name] ??= $this->trans('invalid_cron', ['{{ name }}' => $name]);
             }
-            if (!$this->isStepConfigValid($step)) {
+            if (!\in_array($step['type'], OntologyFlow::STEP_TYPES, true)) {
+                $errors[$name] ??= $this->trans('unknown_step_type', ['{{ name }}' => $name, '{{ type }}' => (string) $step['type']]);
+            } elseif (!$this->isStepConfigValid($step)) {
                 $errors[$name] ??= $this->trans('invalid_step_config', ['{{ name }}' => $name]);
             }
             foreach ($this->stepDwlSnippets($step) as $key => $snippet) {

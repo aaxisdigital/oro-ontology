@@ -71,13 +71,15 @@ class OntologyFlow
         // reader/writer (v1_10's ConvertLegacyReaderWriterSteps rewrote stored flows); `invoke`
         // is the "HTTP Request" step (rest_api connectors only); `sql_query` runs SQL against
         // database connectors.
-        // `queue_message` sends an Oro MQ message (queue, topic, DWL payload); `invoke_php` calls
-        // a public method of an app service.
-        'dwl_transform', 'invoke', 'entity_read', 'entity_write', 'sql_query', 'queue_message', 'invoke_php',
+        // `power_automate_webhook` POSTs a variable to a Power Automate webhook (an Adaptive Card —
+        // it was the "MS Teams" notification, `ms_teams`, until 2026-12-24: such steps now show as
+        // broken elements); `queue_message` sends an Oro MQ message (queue, topic, DWL payload);
+        // `invoke_php` calls a public method of an app service.
+        'dwl_transform', 'invoke', 'power_automate_webhook', 'entity_read', 'entity_write', 'sql_query', 'queue_message', 'invoke_php',
         // File Operations (file_system/sftp/bucket connectors, DWL-capable paths).
         'file_read', 'file_write', 'file_list', 'file_delete', 'file_rename',
-        // Notification steps: a log line, a flow event, an email (Oro's mailer), a Teams message.
-        'logger', 'event', 'email', 'ms_teams',
+        // Notification steps: a log line, a flow event, an email (Oro's mailer).
+        'logger', 'event', 'email',
     ];
 
     #[ORM\Id]

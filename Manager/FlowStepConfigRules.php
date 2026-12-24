@@ -82,7 +82,7 @@ final class FlowStepConfigRules
             'logger' => self::filled($config, 'message') && self::boolOk($config, 'message_dwl'),
             // "Event": the value emitted as a log-message flow event (DWL-capable via toggle).
             'event' => self::filled($config, 'value') && self::boolOk($config, 'value_dwl'),
-            'ms_teams' => self::msTeamsOk($config),
+            'power_automate_webhook' => self::powerAutomateWebhookOk($config),
             // "Email": To and Subject (Cc, Bcc, Body optional), each text or DWL via its toggle.
             'email' => self::filled($config, 'to') && self::filled($config, 'subject')
                 && self::optionalString($config, 'cc') && self::optionalString($config, 'bcc') && self::optionalString($config, 'body')
@@ -92,7 +92,9 @@ final class FlowStepConfigRules
             'queue_message' => self::filled($config, 'topic') && self::filled($config, 'payload')
                 && self::optionalString($config, 'queue'),
             'sql_query' => self::sqlQueryOk($config),
-            default => true,
+            // Every known type has its arm above; anything else is an element that no longer
+            // exists (e.g. the old `ms_teams`) — broken, never runnable.
+            default => false,
         };
     }
 
@@ -383,11 +385,11 @@ final class FlowStepConfigRules
     }
 
     /**
-     * "MS Teams": the context variable holding the message (stringified at run time) plus the
+     * "Power Automate Webhook": the context variable holding the message (stringified at run time) plus the
      * Power Automate webhook — a well-formed HTTPS URL (plain text, not DWL; the domain is
      * deliberately NOT restricted to powerplatform.com).
      */
-    private static function msTeamsOk(array $config): bool
+    private static function powerAutomateWebhookOk(array $config): bool
     {
         return self::filled($config, 'message')
             && \is_string($config['webhook'] ?? null)

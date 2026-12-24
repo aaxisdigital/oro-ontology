@@ -477,6 +477,18 @@ class OntologyFlowControllerTest extends TestCase
         ];
     }
 
+    public function testAFlowHoldingAnElementThatNoLongerExistsCannotBeSaved(): void
+    {
+        $this->validator->method('unknownTypeError')->willReturn('Step "teams" is a "ms_teams" element, which no longer exists: remove it from the flow.');
+        $this->validator->expects(self::never())->method('normalize');
+
+        $response = $this->controller->apiCreateAction(self::post(['design' => self::design([['type' => 'ms_teams', 'name' => 'teams']])]));
+
+        self::assertSame(422, $response->getStatusCode());
+        self::assertSame(['success' => false, 'message' => 'Step "teams" is a "ms_teams" element, which no longer exists: remove it from the flow.'], self::decode($response));
+        self::assertSame([], $this->kit->orm->persisted);
+    }
+
     public function testANullDesignClearsIt(): void
     {
         $existing = self::flow(4, 'Keep')->setDesign(['version' => 2]);

@@ -64,13 +64,17 @@ export const PALETTE: Array<[string, Array<[string, string, string]>]> = [
         ['foreach', 'fa-repeat', 'Foreach Loop'], ['inner_flow', 'fa-object-group', 'Inner Flow']]],
     ['operation', [['dwl_transform', 'fa-random', 'DWL Transform'], ['entity_read', 'fa-download', 'Entity Read'],
         ['entity_write', 'fa-upload', 'Entity Write'], ['invoke', 'fa-bolt', 'HTTP Request'],
+        ['power_automate_webhook', 'fa-share-square-o', 'Power Automate Webhook'],
         ['sql_query', 'fa-table', 'SQL Query'], ['queue_message', 'fa-paper-plane', 'Queue Message'], ['invoke_php', 'fa-code', 'Invoke PHP']]],
     ['operation', [['file_read', 'fa-file-text-o', 'Read File'], ['file_write', 'fa-pencil-square-o', 'Write File'],
         ['file_list', 'fa-folder-open-o', 'List Folder'], ['file_delete', 'fa-trash-o', 'Delete'],
         ['file_rename', 'fa-i-cursor', 'Rename']]],
     ['operation', [['logger', 'fa-list-alt', 'Logger'], ['event', 'fa-flag-o', 'Event'],
-        ['email', 'fa-envelope-o', 'Email'], ['ms_teams', 'fa-windows', 'MS Teams']]]
+        ['email', 'fa-envelope-o', 'Email']]]
 ];
+
+/** The twig's section keys, in PALETTE order. */
+export const SECTION_KEYS = ['triggers', 'flow_control', 'operations', 'file_operations', 'notification'];
 
 /** The editor markup of Flow/editor.html.twig (tab bar with its action groups, debugger, canvas, toolbox). */
 export function editorDom(): any {
@@ -98,8 +102,8 @@ export function editorDom(): any {
         button('tab-add'), button('tab-open'), button('save', ' disabled'), button('save-all', ' disabled'),
         button('view-source'), button('flow-history', ' disabled'), button('tab-close-all')
     ].join('');
-    const sections = PALETTE.map(([category, items]) => `
-        <div class="aaxis-flow-editor__toolbox-section">
+    const sections = PALETTE.map(([category, items], index) => `
+        <div class="aaxis-flow-editor__toolbox-section" data-section="${SECTION_KEYS[index]}">
             <div class="aaxis-flow-editor__toolbox-section-title">
                 <button type="button" data-role="toolbox-section-toggle"><span class="fa fa-minus"></span></button>
             </div>

@@ -27,7 +27,7 @@ use Symfony\Component\Routing\Attribute\Route;
 use Symfony\Contracts\Translation\TranslatorInterface;
 
 /**
- * The Data Playground page (data-playground-component): saved DWL scripts on the left, the
+ * The DWL Library page (dwl-library-component): saved DWL scripts on the left, the
  * selected one (name, inputs, public), its code and the result row (max rows, Run, Save as…) on the right.
  *
  * Scripts are PRIVATE to their owner unless marked PUBLIC ({@see DwlScriptManager}): the list holds
@@ -43,13 +43,13 @@ use Symfony\Contracts\Translation\TranslatorInterface;
  * ({@see DwlOutputFormatter}), and a script error is a 200 `{success: false, error}` the page
  * shows in its result pane.
  */
-class OntologyDataPlaygroundController extends AbstractController
+class OntologyDwlLibraryController extends AbstractController
 {
     private const string ACCESS_DENIED = 'Access denied.';
     private const string INVALID_BODY = 'Invalid request body.';
 
-    #[Route(path: '/data-playground', name: 'aaxis_ontology_data_playground', options: ['expose' => true])]
-    #[Template('@AaxisOntology/DataPlayground/index.html.twig')]
+    #[Route(path: '/dwl-library', name: 'aaxis_ontology_dwl_library', options: ['expose' => true])]
+    #[Template('@AaxisOntology/DwlLibrary/index.html.twig')]
     #[Acl(id: 'aaxis_ontology_dwl_script_view', type: 'entity', class: OntologyDwlScript::class, permission: 'VIEW')]
     public function indexAction(): array
     {
@@ -60,7 +60,7 @@ class OntologyDataPlaygroundController extends AbstractController
      * The user's own scripts and everyone's public ones, plus the entities the run-time picker
      * offers (only with entity VIEW — otherwise the picker stays empty).
      */
-    #[Route(path: '/data-playground/api/scripts', name: 'aaxis_ontology_dwl_script_list', options: ['expose' => true], methods: ['GET'])]
+    #[Route(path: '/dwl-library/api/scripts', name: 'aaxis_ontology_dwl_script_list', options: ['expose' => true], methods: ['GET'])]
     #[AclAncestor('aaxis_ontology_dwl_script_view')]
     public function listAction(): JsonResponse
     {
@@ -76,7 +76,7 @@ class OntologyDataPlaygroundController extends AbstractController
         ]);
     }
 
-    #[Route(path: '/data-playground/api/scripts', name: 'aaxis_ontology_dwl_script_create', options: ['expose' => true], methods: ['POST'])]
+    #[Route(path: '/dwl-library/api/scripts', name: 'aaxis_ontology_dwl_script_create', options: ['expose' => true], methods: ['POST'])]
     #[Acl(id: 'aaxis_ontology_dwl_script_create', type: 'entity', class: OntologyDwlScript::class, permission: 'CREATE')]
     #[CsrfProtection]
     public function createAction(Request $request): JsonResponse
@@ -89,7 +89,7 @@ class OntologyDataPlaygroundController extends AbstractController
     }
 
     #[Route(
-        path: '/data-playground/api/scripts/{id}',
+        path: '/dwl-library/api/scripts/{id}',
         name: 'aaxis_ontology_dwl_script_update',
         requirements: ['id' => '\d+'],
         options: ['expose' => true],
@@ -106,7 +106,7 @@ class OntologyDataPlaygroundController extends AbstractController
     }
 
     #[Route(
-        path: '/data-playground/api/scripts/{id}',
+        path: '/dwl-library/api/scripts/{id}',
         name: 'aaxis_ontology_dwl_script_delete',
         requirements: ['id' => '\d+'],
         options: ['expose' => true],
@@ -135,7 +135,7 @@ class OntologyDataPlaygroundController extends AbstractController
      * result: <text>, format, mime, extension, inputs: [{name, records}], output: {rows, shown,
      * truncated} | null}`, or a script-level `{success: false, error, inputs}` (200).
      */
-    #[Route(path: '/data-playground/api/run', name: 'aaxis_ontology_dwl_script_run', options: ['expose' => true], methods: ['POST'])]
+    #[Route(path: '/dwl-library/api/run', name: 'aaxis_ontology_dwl_script_run', options: ['expose' => true], methods: ['POST'])]
     #[AclAncestor('aaxis_ontology_dwl_script_view')]
     #[CsrfProtection]
     public function runAction(Request $request): JsonResponse
@@ -297,7 +297,7 @@ class OntologyDataPlaygroundController extends AbstractController
     private function trans(string $key): string
     {
         return $this->container->get(TranslatorInterface::class)->trans(
-            'aaxis.ontology.data_playground.' . $key,
+            'aaxis.ontology.dwl_library.' . $key,
             $key === 'name_too_long' ? ['%max%' => OntologyDwlScript::NAME_MAX_LENGTH] : []
         );
     }

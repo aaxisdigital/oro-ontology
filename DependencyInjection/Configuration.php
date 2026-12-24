@@ -113,7 +113,7 @@ class Configuration implements ConfigurationInterface
             'flow_element_logger' => ['type' => 'boolean', 'value' => true],
             'flow_element_event' => ['type' => 'boolean', 'value' => true],
             'flow_element_email' => ['type' => 'boolean', 'value' => true],
-            'flow_element_ms_teams' => ['type' => 'boolean', 'value' => true],
+            'flow_element_power_automate_webhook' => ['type' => 'boolean', 'value' => true],
         ]);
 
         return $treeBuilder;

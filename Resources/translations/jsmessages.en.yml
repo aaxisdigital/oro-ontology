@@ -11,8 +11,6 @@ aaxis:
                 label: 'Entities'
             record_count:
                 label: 'Records'
-            flow_count:
-                label: 'Flows'
         entity:
             storage_mode:
                 label: 'Storage'
@@ -30,8 +28,6 @@ aaxis:
                 label: 'Enabled'
             record_count:
                 label: 'Count'
-            flow_count:
-                label: 'Flows'
         entity_attribute:
             entity_plural_label: 'Attributes'
             name:
@@ -317,7 +313,7 @@ aaxis:
             copy_error: 'Could not copy to clipboard.'
             empty: 'No flows found.'
             load_error: 'Could not load the flows.'
-        data_playground:
+        dwl_library:
             filter_placeholder: 'Filter scripts…'
             new: 'New script'
             list_label: 'Saved scripts'
@@ -572,11 +568,11 @@ aaxis:
             event_value_label: 'Value'
             event_value_required: 'Please provide the event value.'
             event_hint: 'The resolved value is recorded as a log-message event on the flow&#39;s execution trail (Events page) — strings go verbatim, anything else is stringified.'
-            msteams_message_label: 'Message variable'
-            msteams_message_required: 'Please name the variable holding the message.'
-            msteams_webhook_label: 'Webhook URL'
-            msteams_webhook_required: 'Please provide the webhook URL.'
-            msteams_webhook_invalid: 'The webhook must be a valid https:// URL.'
+            power_automate_message_label: 'Message variable'
+            power_automate_message_required: 'Please name the variable holding the message.'
+            power_automate_webhook_label: 'Webhook URL'
+            power_automate_webhook_required: 'Please provide the webhook URL.'
+            power_automate_webhook_invalid: 'The webhook must be a valid https:// URL.'
             entity_change_operations_label: 'On'
             entity_change_op_create: 'Create'
             entity_change_op_update: 'Update'
@@ -605,7 +601,7 @@ aaxis:
             email_to_required: 'Please enter at least one recipient.'
             email_subject_required: 'Please enter the subject.'
             email_hint: 'Sends one email through OroCommerce''s mailer (the SMTP settings of System Configuration), from the email notification sender. Separate addresses with commas or semicolons; as DWL a field may also give a list of them. A body with HTML markup is sent as HTML, anything else as plain text. Each field is plain text, or DWL with its switch on.'
-            msteams_hint: 'The step POSTs the named variable&#39;s value as a Teams message (Adaptive Card) to this Power Automate webhook — strings go verbatim, anything else is stringified.'
+            power_automate_hint: 'The step POSTs the named variable&#39;s value to this Power Automate webhook as a message card (Adaptive Card — what the "When a Teams webhook request is received" flow posts into a chat or channel): strings go verbatim, anything else is stringified.'
             endpoint_method_label: 'Method'
             endpoint_path_label: 'Path'
             endpoint_public_label: 'Public'
@@ -691,6 +687,9 @@ aaxis:
             debug_message_placeholder: '{ "id": 1 }'
             debug_event_hint: 'The run starts with this in the "{{ variable }}" variable, as a real event would.'
             debug_payload_invalid: 'Please enter a valid JSON payload.'
+            debug_inner_progress: '{{ variable }} · index {{ index }} ({{ position }} of {{ count }})'
+            broken_element_label: 'Unknown element ({{ type }})'
+            broken_element_hint: 'This element ("{{ type }}") no longer exists, so the flow can neither run nor be saved with it: remove it, and add its replacement if there is one.'
             trigger_breakpoint_armed: 'Debug Breakpoint on the trigger: the next real run of this flow opens here in Debug instead of running — once, while this page stays open.'
             trigger_breakpoint_caught: 'A real run of "{{ flow }}" ({{ trigger }}) was caught: debugging it here. Its trigger breakpoint is cleared.'
             debug_run: 'Run'

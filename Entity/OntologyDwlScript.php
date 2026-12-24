@@ -10,7 +10,7 @@ use Oro\Bundle\EntityConfigBundle\Metadata\Attribute\Config;
 use Oro\Bundle\UserBundle\Entity\User;
 
 /**
- * A script saved in the Data Playground page: its DWL source plus the playground METADATA that is
+ * A script saved in the DWL Library page: its DWL source plus the playground METADATA that is
  * not part of the script itself — whether it is public, the INPUTS it runs against by default (each
  * an entity bound to the script under a variable name; the page's run-time picks start from them)
  * and the default max rows read per input. How the result is rendered is the script's own business

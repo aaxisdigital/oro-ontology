@@ -942,6 +942,11 @@ class OntologyFlowController extends AbstractOntologyController
 
         // The same rules an IMPORTED flow must clear — see Manager/FlowStepValidator.
         $validator = $this->container->get(FlowStepValidator::class);
+        // A broken element (a type that no longer exists) must go before the flow can be saved.
+        $unknown = $validator->unknownTypeError($design['steps']);
+        if ($unknown !== null) {
+            return new JsonResponse(['success' => false, 'message' => $unknown], 422);
+        }
         $steps = $validator->normalize($design['steps']);
         // Only STRUCTURAL problems block a save (duplicate names): incomplete/invalid step
         // configs are storable — the editor marks them red and the flow cannot RUN until they are

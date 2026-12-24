@@ -140,6 +140,19 @@ class FlowStepValidatorTest extends TestCase
         self::assertSame('invalid_step_config {"{{ name }}":"Two"}', $report['errors']['Two']);
     }
 
+    public function testAnElementThatNoLongerExistsIsBroken(): void
+    {
+        $steps = [self::step('cron', ['enabled' => true], 'Tick'), self::step('ms_teams', ['message' => 'x', 'webhook' => 'https://a.b'], 'Teams')];
+
+        $message = 'unknown_step_type {"{{ name }}":"Teams","{{ type }}":"ms_teams"}';
+        self::assertSame(['Teams' => $message], $this->validator->stepErrors($steps));
+        self::assertSame($message, $this->validator->unknownTypeError($steps));
+        self::assertNull($this->validator->unknownTypeError([self::step('logger', null, 'Log')]));
+        self::assertNull($this->validator->unknownTypeError('not a list'));
+        // A stored design holding one is not even a step list to the strict normalizer.
+        self::assertNull($this->validator->normalize($steps));
+    }
+
     /**
      * @dataProvider configurations
      */
@@ -302,11 +315,11 @@ class FlowStepValidatorTest extends TestCase
             'logger unconfigured' => ['logger', null, false],
             'event' => ['event', ['value' => 'v'], true],
             'event bad toggle' => ['event', ['value' => 'v', 'value_dwl' => 'no'], false],
-            'ms teams' => ['ms_teams', ['message' => 'msg', 'webhook' => ' https://prod.powerplatform.com/hook?sig=1 '], true],
-            'ms teams plain http' => ['ms_teams', ['message' => 'msg', 'webhook' => 'http://example.com/hook'], false],
-            'ms teams not a url' => ['ms_teams', ['message' => 'msg', 'webhook' => 'https://'], false],
-            'ms teams structured webhook' => ['ms_teams', ['message' => 'msg', 'webhook' => ['https://x.io']], false],
-            'ms teams without message' => ['ms_teams', ['webhook' => 'https://x.io'], false],
+            'ms teams' => ['power_automate_webhook', ['message' => 'msg', 'webhook' => ' https://prod.powerplatform.com/hook?sig=1 '], true],
+            'ms teams plain http' => ['power_automate_webhook', ['message' => 'msg', 'webhook' => 'http://example.com/hook'], false],
+            'ms teams not a url' => ['power_automate_webhook', ['message' => 'msg', 'webhook' => 'https://'], false],
+            'ms teams structured webhook' => ['power_automate_webhook', ['message' => 'msg', 'webhook' => ['https://x.io']], false],
+            'ms teams without message' => ['power_automate_webhook', ['webhook' => 'https://x.io'], false],
             'sql' => ['sql_query', ['destination' => 'q', 'connector' => 2, 'sql' => 'select 1', 'binding' => 'b', 'binding_dwl' => false], true],
             'sql structured binding' => ['sql_query', ['destination' => 'q', 'connector' => 2, 'sql' => 'select 1', 'binding' => []], false],
             'sql bad toggle' => ['sql_query', ['destination' => 'q', 'connector' => 2, 'sql' => 'select 1', 'sql_dwl' => 'y'], false],

@@ -8,7 +8,7 @@ import Dialog from 'aaxiscommon/js/app/widgets/dialog';
 import createDwlField from '../widgets/dwl-field';
 import {apiFetch} from './component-support';
 
-interface DataPlaygroundOptions {
+interface DwlLibraryOptions {
     _sourceElement: any;
     canCreate?: boolean;
     canEdit?: boolean;
@@ -16,20 +16,20 @@ interface DataPlaygroundOptions {
 }
 
 /** An input as stored and sent: an entity bound to the script under a variable name. */
-export interface PlaygroundInput {
+export interface LibraryInput {
     entityId: number;
     name: string;
 }
 
 /** A saved script as the list endpoint serializes it (`mine`: the user may change it). */
-export interface PlaygroundScript {
+export interface LibraryScript {
     id: number;
     name: string;
     script: string;
     public: boolean;
     mine: boolean;
     owner: string;
-    inputs: PlaygroundInput[];
+    inputs: LibraryInput[];
     limit: number | null;
     updatedAt?: string;
 }
@@ -84,7 +84,7 @@ const DWL_KEYWORDS = new Set([
     'private', 'async', 'yield', 'for', 'throw', 'enum'
 ]);
 
-const t = (key: string, params?: Record<string, unknown>): string => __('aaxis.ontology.data_playground.' + key, params);
+const t = (key: string, params?: Record<string, unknown>): string => __('aaxis.ontology.dwl_library.' + key, params);
 
 /** Whether a DWL script can read `name` as a variable (the server applies the same rule). */
 export function isInputName(name: string): boolean {
@@ -125,7 +125,7 @@ function button(role: string, label: string, className: string, icon?: string): 
 }
 
 /**
- * The Data Playground page: saved DWL scripts on the left (filter, New; a lock before each name —
+ * The DWL Library page: saved DWL scripts on the left (filter, New; a lock before each name —
  * red = private, green = public — and, on the user's OWN scripts, a trash to delete them), the
  * selected script on the right —
  * - the top row: the Public switch, its name, its INPUTS (chips `variable ← entity · records`, each
@@ -142,11 +142,11 @@ function button(role: string, label: string, className: string, icon?: string): 
  * or max rows on screen is greyed out. `?script=<id>` follows the selection; unsaved changes are
  * guarded on switching scripts and on leaving the page.
  */
-class DataPlaygroundComponent extends BaseComponent {
+class DwlLibraryComponent extends BaseComponent {
     private $el!: any;
     private $root!: any;
-    private opts!: DataPlaygroundOptions;
-    private scripts!: PlaygroundScript[];
+    private opts!: DwlLibraryOptions;
+    private scripts!: LibraryScript[];
     private entities!: CatalogEntity[];
     /** Record counts per entity id (null while loading or when unknown). */
     private counts!: Map<number, number | null>;
@@ -168,10 +168,10 @@ class DataPlaygroundComponent extends BaseComponent {
     private onOpenLinkBefore!: (e: any) => void;
     private onDocPointerDown!: (e: any) => void;
 
-    initialize(options: DataPlaygroundOptions): void {
+    initialize(options: DwlLibraryOptions): void {
         this.$el = options._sourceElement;
         this.opts = options;
-        this.$root = this.$el.find('[data-role="playground"]');
+        this.$root = this.$el.find('[data-role="dwl-library"]');
         this.scripts = [];
         this.entities = [];
         this.counts = new Map();
@@ -198,7 +198,7 @@ class DataPlaygroundComponent extends BaseComponent {
                 return message;
             }
         };
-        $(window).on('beforeunload.aaxisDataPlayground', this.onBeforeUnload);
+        $(window).on('beforeunload.aaxisDwlLibrary', this.onBeforeUnload);
         this.onOpenLinkBefore = (e: any) => {
             if (!e.prevented && this.isDirty()) {
                 e.prevented = !window.confirm(__('oro.ui.leave_page_with_unsaved_data_confirm'));
@@ -212,7 +212,7 @@ class DataPlaygroundComponent extends BaseComponent {
             }
         };
         document.addEventListener('pointerdown', this.onDocPointerDown, true);
-        $(window).on('resize.aaxisDataPlayground', () => this.fitHeight());
+        $(window).on('resize.aaxisDwlLibrary', () => this.fitHeight());
         this.fitHeight();
 
         this.load(requested);
@@ -222,64 +222,64 @@ class DataPlaygroundComponent extends BaseComponent {
 
     private build(): void {
         const $filter = $('<input/>', {
-            type: 'text', 'class': 'form-control aaxis-dwl-pg__filter', 'data-role': 'script-filter',
+            type: 'text', 'class': 'form-control aaxis-dwl-lib__filter', 'data-role': 'script-filter',
             placeholder: t('filter_placeholder'), 'aria-label': t('filter_placeholder'), autocomplete: 'off'
         });
-        const $sidebarBar = $('<div/>', {'class': 'aaxis-dwl-pg__sidebar-bar'}).append($filter);
+        const $sidebarBar = $('<div/>', {'class': 'aaxis-dwl-lib__sidebar-bar'}).append($filter);
         if (this.opts.canCreate) {
-            $sidebarBar.append(button('script-new', t('new'), 'aaxis-dwl-pg__new', 'fa-plus'));
+            $sidebarBar.append(button('script-new', t('new'), 'aaxis-dwl-lib__new', 'fa-plus'));
         }
-        const $sidebar = $('<aside/>', {'class': 'aaxis-dwl-pg__sidebar'}).append(
+        const $sidebar = $('<aside/>', {'class': 'aaxis-dwl-lib__sidebar'}).append(
             $sidebarBar,
-            $('<div/>', {'class': 'aaxis-dwl-pg__list', 'data-role': 'script-list', role: 'listbox', 'aria-label': t('list_label')})
+            $('<div/>', {'class': 'aaxis-dwl-lib__list', 'data-role': 'script-list', role: 'listbox', 'aria-label': t('list_label')})
         );
 
-        const $public = $('<label/>', {'class': 'aaxis-flow-editor__switch aaxis-dwl-pg__public', title: t('public_title')}).append(
+        const $public = $('<label/>', {'class': 'aaxis-flow-editor__switch aaxis-dwl-lib__public', title: t('public_title')}).append(
             $('<input/>', {type: 'checkbox', 'data-role': 'script-public'}),
             $('<span/>', {'class': 'aaxis-flow-editor__switch-track'}).append($('<span/>', {'class': 'aaxis-flow-editor__switch-thumb'})),
             $('<span/>', {'class': 'aaxis-flow-editor__switch-text', text: t('public')})
         );
-        const $head = $('<div/>', {'class': 'aaxis-dwl-pg__head'}).append(
+        const $head = $('<div/>', {'class': 'aaxis-dwl-lib__head'}).append(
             $public,
             $('<input/>', {
-                type: 'text', 'class': 'form-control aaxis-dwl-pg__name', 'data-role': 'script-name',
+                type: 'text', 'class': 'form-control aaxis-dwl-lib__name', 'data-role': 'script-name',
                 placeholder: t('name_placeholder'), 'aria-label': t('name_placeholder'), maxlength: 128, autocomplete: 'off'
             }),
-            $('<div/>', {'class': 'aaxis-dwl-pg__inputs', 'data-role': 'inputs', role: 'group', 'aria-label': t('inputs_label')}),
-            $('<span/>', {'class': 'aaxis-dwl-pg__head-actions'}).append(
+            $('<div/>', {'class': 'aaxis-dwl-lib__inputs', 'data-role': 'inputs', role: 'group', 'aria-label': t('inputs_label')}),
+            $('<span/>', {'class': 'aaxis-dwl-lib__head-actions'}).append(
                 button('script-copy', t('save_copy'), 'btn'),
                 button('script-save', t('save'), 'btn btn-primary')
             )
         );
-        const $owner = $('<div/>', {'class': 'aaxis-dwl-pg__owner', 'data-role': 'script-owner'});
+        const $owner = $('<div/>', {'class': 'aaxis-dwl-lib__owner', 'data-role': 'script-owner'});
 
-        this.field = createDwlField({label: t('script_label'), value: '', dwl: true, fixed: true, editorClass: 'aaxis-dwl-pg__script'});
-        const $code = $('<div/>', {'class': 'aaxis-dwl-pg__code'}).append(this.field.$el);
+        this.field = createDwlField({label: t('script_label'), value: '', dwl: true, fixed: true, editorClass: 'aaxis-dwl-lib__script'});
+        const $code = $('<div/>', {'class': 'aaxis-dwl-lib__code'}).append(this.field.$el);
 
-        const $resultHead = $('<div/>', {'class': 'aaxis-dwl-pg__result-head'}).append(
-            $('<span/>', {'class': 'aaxis-dwl-pg__result-label', text: t('result_label')}),
-            $('<span/>', {'class': 'aaxis-dwl-pg__status', 'data-role': 'run-status'}),
-            $('<label/>', {'class': 'aaxis-dwl-pg__limit', title: t('limit_title')}).append(
+        const $resultHead = $('<div/>', {'class': 'aaxis-dwl-lib__result-head'}).append(
+            $('<span/>', {'class': 'aaxis-dwl-lib__result-label', text: t('result_label')}),
+            $('<span/>', {'class': 'aaxis-dwl-lib__status', 'data-role': 'run-status'}),
+            $('<label/>', {'class': 'aaxis-dwl-lib__limit', title: t('limit_title')}).append(
                 $('<input/>', {type: 'checkbox', 'data-role': 'run-limit-on'}), $('<span/>', {text: t('limit_label')})
             ),
             $('<input/>', {
-                type: 'number', 'class': 'form-control aaxis-dwl-pg__limit-value', 'data-role': 'run-limit', min: 1, step: 1,
+                type: 'number', 'class': 'form-control aaxis-dwl-lib__limit-value', 'data-role': 'run-limit', min: 1, step: 1,
                 'aria-label': t('limit_label')
             }),
-            button('run', t('run'), 'btn btn-primary aaxis-dwl-pg__run').attr('title', t('run_title'))
+            button('run', t('run'), 'btn btn-primary aaxis-dwl-lib__run').attr('title', t('run_title'))
                 .prepend($('<span/>', {'class': 'fa fa-play', 'aria-hidden': 'true'}), ' '),
-            button('save-as', t('save_as'), 'btn aaxis-dwl-pg__save-as').attr('title', t('save_as_title'))
+            button('save-as', t('save_as'), 'btn aaxis-dwl-lib__save-as').attr('title', t('save_as_title'))
                 .prepend($('<span/>', {'class': 'fa fa-download', 'aria-hidden': 'true'}), ' ')
         );
-        const $result = $('<div/>', {'class': 'aaxis-dwl-pg__result'}).append(
+        const $result = $('<div/>', {'class': 'aaxis-dwl-lib__result'}).append(
             $resultHead,
             $('<textarea/>', {
-                'class': 'form-control aaxis-dwl-pg__output', 'data-role': 'result', readonly: true, spellcheck: false,
+                'class': 'form-control aaxis-dwl-lib__output', 'data-role': 'result', readonly: true, spellcheck: false,
                 'aria-label': t('result_label'), placeholder: t('not_run')
             })
         );
 
-        const $main = $('<section/>', {'class': 'aaxis-dwl-pg__main'}).append($head, $owner, $code, $result);
+        const $main = $('<section/>', {'class': 'aaxis-dwl-lib__main'}).append($head, $owner, $code, $result);
         this.$root.empty().append($sidebar, $main);
         this.bindEvents();
     }
@@ -289,7 +289,7 @@ class DataPlaygroundComponent extends BaseComponent {
     }
 
     private bindEvents(): void {
-        const ns = '.aaxisDataPlayground';
+        const ns = '.aaxisDwlLibrary';
         this.$root.on('input' + ns, '[data-role="script-filter"]', () => this.renderList());
         this.$root.on('click' + ns, '[data-role="script-new"]', () => this.guarded(() => this.loadDraft(this.newDraft())));
         this.$root.on('click' + ns, '[data-role="script-item"]', (e: any) => {
@@ -402,7 +402,7 @@ class DataPlaygroundComponent extends BaseComponent {
         return {id: null, name: '', script: DEFAULT_SCRIPT, public: false, mine: true, owner: '', inputs: [], limit: DEFAULT_LIMIT};
     }
 
-    private toDraft(script: PlaygroundScript): Draft {
+    private toDraft(script: LibraryScript): Draft {
         return {
             id: script.id,
             name: script.name,
@@ -418,7 +418,7 @@ class DataPlaygroundComponent extends BaseComponent {
         };
     }
 
-    private storedInputs(): PlaygroundInput[] {
+    private storedInputs(): LibraryInput[] {
         return this.draft.inputs.map(input => ({entityId: input.entityId as number, name: input.name.trim()}));
     }
 
@@ -572,19 +572,19 @@ class DataPlaygroundComponent extends BaseComponent {
     private openMenu(index: number): void {
         this.closeMenu(false);
         this.menuIndex = index;
-        this.$menu = $('<div/>', {'class': 'aaxis-dwl-pg__input-menu', 'data-role': 'input-menu', role: 'dialog', 'aria-label': t('inputs_label')});
+        this.$menu = $('<div/>', {'class': 'aaxis-dwl-lib__input-menu', 'data-role': 'input-menu', role: 'dialog', 'aria-label': t('inputs_label')});
         const $name = $('<input/>', {
-            type: 'text', 'class': 'form-control aaxis-dwl-pg__menu-name', 'data-role': 'input-name',
+            type: 'text', 'class': 'form-control aaxis-dwl-lib__menu-name', 'data-role': 'input-name',
             maxlength: 64, autocomplete: 'off', spellcheck: false, 'aria-label': t('input_variable')
         });
         const $filter = $('<input/>', {
-            type: 'text', 'class': 'form-control aaxis-dwl-pg__menu-filter', 'data-role': 'input-filter',
+            type: 'text', 'class': 'form-control aaxis-dwl-lib__menu-filter', 'data-role': 'input-filter',
             placeholder: t('input_filter_placeholder'), 'aria-label': t('input_filter_placeholder'), autocomplete: 'off'
         });
         // Optional: narrows the entity list to one system (no-uniform keeps the native select).
         const systems = this.systemNames();
         const $system = $('<select/>', {
-            'class': 'form-control no-uniform aaxis-dwl-pg__menu-system', 'data-role': 'input-system', 'aria-label': t('input_system')
+            'class': 'form-control no-uniform aaxis-dwl-lib__menu-system', 'data-role': 'input-system', 'aria-label': t('input_system')
         }).append($('<option/>', {value: '', text: t('input_system_all')}));
         systems.forEach(name => $system.append($('<option/>', {value: name, text: name})));
         // A system that no longer has entities falls back to all of them.
@@ -595,15 +595,15 @@ class DataPlaygroundComponent extends BaseComponent {
             this.renderMenuList();
         });
         this.$menu.append(
-            $('<label/>', {'class': 'aaxis-dwl-pg__menu-label', text: t('input_variable')}),
+            $('<label/>', {'class': 'aaxis-dwl-lib__menu-label', text: t('input_variable')}),
             $name,
-            $('<div/>', {'class': 'aaxis-dwl-pg__menu-hint', 'data-role': 'input-hint'}),
-            $('<label/>', {'class': 'aaxis-dwl-pg__menu-label', text: t('input_system')}),
+            $('<div/>', {'class': 'aaxis-dwl-lib__menu-hint', 'data-role': 'input-hint'}),
+            $('<label/>', {'class': 'aaxis-dwl-lib__menu-label', text: t('input_system')}),
             $system,
-            $('<label/>', {'class': 'aaxis-dwl-pg__menu-label', text: t('input_entity')}),
+            $('<label/>', {'class': 'aaxis-dwl-lib__menu-label', text: t('input_entity')}),
             $filter,
-            $('<div/>', {'class': 'aaxis-dwl-pg__menu-list', 'data-role': 'input-entities', role: 'listbox'}),
-            $('<div/>', {'class': 'aaxis-dwl-pg__menu-actions'}).append(
+            $('<div/>', {'class': 'aaxis-dwl-lib__menu-list', 'data-role': 'input-entities', role: 'listbox'}),
+            $('<div/>', {'class': 'aaxis-dwl-lib__menu-actions'}).append(
                 button('input-menu-remove', t('input_remove'), 'btn btn-sm'),
                 button('input-menu-done', t('input_done'), 'btn btn-sm btn-primary')
             )
@@ -691,16 +691,16 @@ class DataPlaygroundComponent extends BaseComponent {
         matches.forEach(entity => {
             if (entity.system !== system) {
                 system = entity.system;
-                $list.append($('<div/>', {'class': 'aaxis-dwl-pg__menu-group', text: system || '—'}));
+                $list.append($('<div/>', {'class': 'aaxis-dwl-lib__menu-group', text: system || '—'}));
             }
             $list.append($('<button/>', {
-                type: 'button', 'class': 'aaxis-dwl-pg__menu-option' + (entity.id === picked ? ' is-selected' : ''),
+                type: 'button', 'class': 'aaxis-dwl-lib__menu-option' + (entity.id === picked ? ' is-selected' : ''),
                 'data-role': 'input-entity', 'data-entity-id': String(entity.id), role: 'option',
                 'aria-selected': String(entity.id === picked), text: entity.name
             }));
         });
         if (!matches.length) {
-            $list.append($('<p/>', {'class': 'aaxis-dwl-pg__empty', text: t('input_none')}));
+            $list.append($('<p/>', {'class': 'aaxis-dwl-lib__empty', text: t('input_none')}));
         }
     }
 
@@ -720,22 +720,22 @@ class DataPlaygroundComponent extends BaseComponent {
             const count = input.entityId !== null ? this.counts.get(input.entityId) : null;
             const problem = this.inputProblem(index);
             const $chip = $('<span/>', {
-                'class': 'aaxis-dwl-pg__input' + (problem !== '' ? ' is-invalid' : '') + (index === this.menuIndex ? ' is-open' : ''),
+                'class': 'aaxis-dwl-lib__input' + (problem !== '' ? ' is-invalid' : '') + (index === this.menuIndex ? ' is-open' : ''),
                 'data-role': 'input-chip', 'data-index': String(index), role: 'button', tabindex: 0,
                 title: problem || t('input_edit')
             }).append(
-                $('<span/>', {'class': 'aaxis-dwl-pg__input-name', text: input.name.trim() || '?'}),
-                $('<span/>', {'class': 'aaxis-dwl-pg__input-arrow', text: '←', 'aria-hidden': 'true'}),
-                $('<span/>', {'class': 'aaxis-dwl-pg__input-entity', text: entity?.name || t('input_choose')})
+                $('<span/>', {'class': 'aaxis-dwl-lib__input-name', text: input.name.trim() || '?'}),
+                $('<span/>', {'class': 'aaxis-dwl-lib__input-arrow', text: '←', 'aria-hidden': 'true'}),
+                $('<span/>', {'class': 'aaxis-dwl-lib__input-entity', text: entity?.name || t('input_choose')})
             );
             if (typeof count === 'number') {
-                $chip.append($('<span/>', {'class': 'aaxis-dwl-pg__input-count', text: count.toLocaleString()}));
+                $chip.append($('<span/>', {'class': 'aaxis-dwl-lib__input-count', text: count.toLocaleString()}));
             }
             return $chip.append($('<span/>', {
-                'class': 'fa fa-times aaxis-dwl-pg__input-remove', 'data-role': 'input-remove', title: t('input_remove'), 'aria-label': t('input_remove')
+                'class': 'fa fa-times aaxis-dwl-lib__input-remove', 'data-role': 'input-remove', title: t('input_remove'), 'aria-label': t('input_remove')
             }));
         });
-        const $add = button('input-add', t('input_add'), 'aaxis-dwl-pg__input-add').attr('title', t('input_add_title'))
+        const $add = button('input-add', t('input_add'), 'aaxis-dwl-lib__input-add').attr('title', t('input_add_title'))
             .prepend($('<span/>', {'class': 'fa fa-plus', 'aria-hidden': 'true'}), ' ')
             .prop('disabled', this.draft.inputs.length >= MAX_INPUTS);
         const $menu = $inputs.children('[data-role="input-menu"]');
@@ -786,9 +786,9 @@ class DataPlaygroundComponent extends BaseComponent {
             $list.append(this.listItem(script.id, script.name, active, dirty && active, active ? {...script, public: this.draft.public} : script));
         });
         if (!this.scripts.length && this.draft.id !== null) {
-            $list.append($('<p/>', {'class': 'aaxis-dwl-pg__empty', text: t('empty_list')}));
+            $list.append($('<p/>', {'class': 'aaxis-dwl-lib__empty', text: t('empty_list')}));
         } else if (!visible.length && query !== '') {
-            $list.append($('<p/>', {'class': 'aaxis-dwl-pg__empty', text: t('no_match')}));
+            $list.append($('<p/>', {'class': 'aaxis-dwl-lib__empty', text: t('no_match')}));
         }
     }
 
@@ -798,7 +798,7 @@ class DataPlaygroundComponent extends BaseComponent {
      */
     private listItem(id: number | null, name: string, active: boolean, dirty: boolean, meta: {public: boolean; mine: boolean; owner: string}): any {
         const $item = $('<div/>', {
-            'class': 'aaxis-dwl-pg__item' + (active ? ' is-active' : '') + (id === null ? ' is-draft' : ''),
+            'class': 'aaxis-dwl-lib__item' + (active ? ' is-active' : '') + (id === null ? ' is-draft' : ''),
             'data-role': id === null ? 'script-draft' : 'script-item', role: 'option', tabindex: 0,
             'aria-selected': String(active), title: name
         });
@@ -808,19 +808,19 @@ class DataPlaygroundComponent extends BaseComponent {
         const lock = meta.public ? t('lock_public') : t('lock_private');
         $item.append(
             $('<span/>', {
-                'class': 'fa ' + (meta.public ? 'fa-unlock-alt is-public' : 'fa-lock') + ' aaxis-dwl-pg__item-lock',
+                'class': 'fa ' + (meta.public ? 'fa-unlock-alt is-public' : 'fa-lock') + ' aaxis-dwl-lib__item-lock',
                 'data-role': 'script-lock', title: lock, 'aria-label': lock
             }),
-            $('<span/>', {'class': 'aaxis-dwl-pg__item-name', text: name})
+            $('<span/>', {'class': 'aaxis-dwl-lib__item-name', text: name})
         );
         if (dirty) {
-            $item.append($('<span/>', {'class': 'aaxis-dwl-pg__item-dirty', title: t('unsaved'), 'aria-label': t('unsaved')}));
+            $item.append($('<span/>', {'class': 'aaxis-dwl-lib__item-dirty', title: t('unsaved'), 'aria-label': t('unsaved')}));
         }
         if (!meta.mine) {
-            $item.append($('<span/>', {'class': 'aaxis-dwl-pg__item-owner', text: meta.owner}));
+            $item.append($('<span/>', {'class': 'aaxis-dwl-lib__item-owner', text: meta.owner}));
         }
         if (id !== null && meta.mine && this.opts.canDelete === true) {
-            $item.append(button('script-item-delete', t('delete'), 'aaxis-dwl-pg__item-delete', 'fa-trash-o'));
+            $item.append(button('script-item-delete', t('delete'), 'aaxis-dwl-lib__item-delete', 'fa-trash-o'));
         }
         return $item;
     }
@@ -943,7 +943,7 @@ class DataPlaygroundComponent extends BaseComponent {
         this.syncState();
         // The button that saves shows the request is under way until the answer arrives.
         const $button = this.part(asCopy ? 'script-copy' : 'script-save').attr('aria-busy', 'true')
-            .prepend($('<span/>', {'class': 'fa fa-spinner fa-spin aaxis-dwl-pg__saving', 'data-role': 'saving', 'aria-hidden': 'true'}));
+            .prepend($('<span/>', {'class': 'fa fa-spinner fa-spin aaxis-dwl-lib__saving', 'data-role': 'saving', 'aria-hidden': 'true'}));
         const url = create
             ? routing.generate('aaxis_ontology_dwl_script_create')
             : routing.generate('aaxis_ontology_dwl_script_update', {id: this.draft.id});
@@ -952,7 +952,7 @@ class DataPlaygroundComponent extends BaseComponent {
                 if (!res.ok || res.data?.success !== true) {
                     throw new Error(res.data?.message || t('save_error'));
                 }
-                const saved = res.data.script as PlaygroundScript;
+                const saved = res.data.script as LibraryScript;
                 this.scripts = [...this.scripts.filter(s => s.id !== saved.id), saved]
                     .sort((a, b) => a.name.localeCompare(b.name, undefined, {sensitivity: 'base', numeric: true}) || a.id - b.id);
                 const outcome = this.outcome;
@@ -984,7 +984,7 @@ class DataPlaygroundComponent extends BaseComponent {
     }
 
     /** Deletes one of the user's own scripts (from its list row); the open one gives way to a new draft. */
-    private confirmDelete(script: PlaygroundScript): void {
+    private confirmDelete(script: LibraryScript): void {
         if (!script.mine) {
             return;
         }
@@ -1037,12 +1037,12 @@ class DataPlaygroundComponent extends BaseComponent {
         if (this.disposed) {
             return;
         }
-        this.$root?.off('.aaxisDataPlayground');
-        $(window).off('.aaxisDataPlayground');
+        this.$root?.off('.aaxisDwlLibrary');
+        $(window).off('.aaxisDwlLibrary');
         mediator.off('openLink:before', this.onOpenLinkBefore);
         document.removeEventListener('pointerdown', this.onDocPointerDown, true);
         super.dispose();
     }
 }
 
-export default DataPlaygroundComponent;
+export default DwlLibraryComponent;

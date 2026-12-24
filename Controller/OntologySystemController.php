@@ -154,8 +154,6 @@ class OntologySystemController extends AbstractOntologyController
             // Total records held by all of the system's entities: ontology data for external
             // systems, the OroCommerce tables themselves for the internal system.
             'recordCount' => $this->recordCount($system, $externalRecordTotals),
-            // How many flows depend on this system's entities. Not implemented yet — hard-coded.
-            'flowCount' => 0,
         ];
     }
 

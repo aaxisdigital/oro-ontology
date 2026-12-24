@@ -630,17 +630,21 @@ describe('OntologyFlowEditorComponent — Inner Flow debugging', () => {
     const marked = (cls: string): string[] =>
         $(`[data-role="step"].${cls} .aaxis-flow-editor__step-name`).map((_i: number, el: HTMLElement) => el.textContent).get();
 
-    it('paints an inner frame on the debugged canvas and wipes only the box on a new iteration', async () => {
+    const inBox = {flowId: 7, flowName: 'box', depth: 1, canvasDepth: 0, innerId: 'b1'};
+    const stepInto = (): void => {
+        $(`.aaxis-flow-editor__debug-btn[aria-label="${KEY('debug_step_into')}"]`).prop('disabled', false).trigger('click');
+    };
+    const progress = (): string => $('[data-role="inner-progress"]').text();
+
+    it('keeps a running inner flow light orange (not green) until its invoker completes, wiping only the box per iteration', async () => {
         let n = 0;
         const replies = [
             tick({next: {id: 'c1', name: 'call', type: 'sub_flow'}}),
-            tick({step: {id: 'b1', name: 'box'}, executedIds: ['b1'], transition: 'entered',
-                frame: {flowId: 7, flowName: 'box', depth: 1, canvasDepth: 0, innerId: 'b1'},
+            tick({step: {id: 'b1', name: 'box'}, executedIds: ['b1'], transition: 'entered', frame: inBox,
                 next: {id: 'd1', name: 'shape', type: 'dwl_transform'}}),
-            tick({step: {id: 'd1', name: 'shape'}, executedIds: ['d1'],
-                frame: {flowId: 7, flowName: 'box', depth: 1, canvasDepth: 0, innerId: 'b1'}}),
-            tick({step: {id: 'b1', name: 'box'}, executedIds: ['b1'], transition: 'reentered', iteration: 1,
-                frame: {flowId: 7, flowName: 'box', depth: 1, canvasDepth: 0, innerId: 'b1'}})
+            tick({step: {id: 'd1', name: 'shape'}, executedIds: ['d1'], frame: inBox}),
+            tick({step: {id: 'b1', name: 'box'}, executedIds: ['b1'], transition: 'reentered', iteration: 1, frame: inBox}),
+            tick({step: {id: 'c1', name: 'call'}, executedIds: ['c1'], transition: 'returned'})
         ];
         const spy = mockFetch({aaxis_ontology_flow_debug_step: () => replies[Math.min(n++, replies.length - 1)]});
         const editor = createEditor({flow: innerFlowRecord()});
@@ -650,24 +654,79 @@ describe('OntologyFlowEditorComponent — Inner Flow debugging', () => {
         await flush();
         expect(marked('is-debug-executed')).toEqual(['nightly']);
 
-        const step = (): void => {
-            $(`.aaxis-flow-editor__debug-btn[aria-label="${KEY('debug_step_into')}"]`).prop('disabled', false).trigger('click');
-        };
-        step();
+        stepInto();
         await flush();
-        step();
+        stepInto();
         await flush();
-        // Still on the one tab: the inner frame paints the debugged canvas.
+        // Still on the one tab: the inner frame paints the debugged canvas. The box runs (orange).
         expect($('[data-role="tab"]')).toHaveLength(1);
-        expect(marked('is-debug-executed').sort()).toEqual(['box', 'nightly', 'shape']);
+        expect(marked('is-debug-executed').sort()).toEqual(['nightly', 'shape']);
+        expect(marked('is-debug-running')).toEqual(['box']);
+        expect(progress()).toBe(''); // a Call Subflow has no loop position
         expect($('.aaxis-flow-editor__debugger-status').text()).toContain('box: shape');
 
-        step();
+        stepInto();
         await flush();
-        // A new iteration clears the box only — the caller's marks stay.
-        expect(marked('is-debug-executed').sort()).toEqual(['box', 'nightly']);
+        // A new iteration clears the box only — the caller's marks stay; still running.
+        expect(marked('is-debug-executed').sort()).toEqual(['nightly']);
+        expect(marked('is-debug-running')).toEqual(['box']);
         expect(sentTo(spy, 'aaxis_ontology_flow_debug_step')[0].steps.find((s: any) => s.id === 'b1').config)
             .toEqual({children: ['d1', 'l1']});
+
+        stepInto();
+        await flush();
+        // Its invoker completed: the box is done — green.
+        expect(marked('is-debug-running')).toEqual([]);
+        expect(marked('is-debug-executed').sort()).toEqual(['box', 'call', 'nightly']);
+    });
+
+    it('shows a Foreach Loop\'s variable and index inside the box, and runs a second call orange again', async () => {
+        let n = 0;
+        const each = (iteration: number, transition: string | null, extra: any = {}): any => tick({
+            step: {id: 'b1', name: 'box'}, executedIds: ['b1'], transition, iteration,
+            frame: {...inBox, itemVar: 'item', iterations: 4}, ...extra
+        });
+        const replies = [
+            tick({next: {id: 'c1', name: 'loop', type: 'foreach'}}),
+            each(0, 'entered'),
+            each(1, 'reentered'),
+            tick({step: {id: 'c1', name: 'loop'}, executedIds: ['c1'], transition: 'returned'}),
+            each(0, 'entered')
+        ];
+        mockFetch({aaxis_ontology_flow_debug_step: () => replies[Math.min(n++, replies.length - 1)]});
+        const flow = innerFlowRecord();
+        flow.design.steps[1] = {...flow.design.steps[1], type: 'foreach', name: 'loop', config: {inner: 'b1', array: 'payload', item: 'item'}};
+        const editor = createEditor({flow});
+        await flush();
+        root(editor).find('[data-role="debug-step"]').trigger('click');
+        await flush();
+
+        stepInto();
+        await flush();
+        expect(progress()).toBe(KEY('debug_inner_progress'));
+        expect(marked('is-debug-running')).toEqual(['box']);
+        stepInto();
+        await flush();
+        expect(marked('is-debug-running')).toEqual(['box']);
+
+        stepInto();
+        await flush();
+        expect(marked('is-debug-running')).toEqual([]);
+        expect(progress()).toBe('');
+        expect(marked('is-debug-executed')).toContain('box');
+
+        // The same inner flow called again: orange again, not green, until that run completes.
+        stepInto();
+        await flush();
+        expect(marked('is-debug-running')).toEqual(['box']);
+        expect(marked('is-debug-executed')).not.toContain('box');
+        expect(progress()).toBe(KEY('debug_inner_progress'));
+
+        // Closing the session clears it all.
+        $('.aaxis-flow-editor__debugger .aaxis-flow-editor__debug-btn--stop').first().trigger('click');
+        await flush();
+        expect(marked('is-debug-running')).toEqual([]);
+        expect(progress()).toBe('');
     });
 });
 

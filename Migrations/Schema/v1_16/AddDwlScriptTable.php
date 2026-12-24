@@ -10,7 +10,7 @@ use Oro\Bundle\MigrationBundle\Migration\Migration;
 use Oro\Bundle\MigrationBundle\Migration\QueryBag;
 
 /**
- * The Data Playground's saved scripts ({@see DwlScriptTable}).
+ * The DWL Library's saved scripts ({@see DwlScriptTable}).
  */
 class AddDwlScriptTable implements Migration
 {

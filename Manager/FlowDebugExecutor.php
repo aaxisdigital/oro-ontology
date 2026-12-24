@@ -100,11 +100,11 @@ class FlowDebugExecutor
     /** The step types with execution semantics (triggers and placeholders are no-ops). */
     private const array EXECUTABLE_STEP_TYPES = [
         'dwl_transform', 'entity_read', 'entity_write', 'invoke', 'sql_query', 'sub_flow', 'foreach', 'logger',
-        'event', 'ms_teams', 'email', 'invoke_php', 'queue_message', 'file_read', 'file_write', 'file_list', 'file_delete', 'file_rename',
+        'event', 'power_automate_webhook', 'email', 'invoke_php', 'queue_message', 'file_read', 'file_write', 'file_list', 'file_delete', 'file_rename',
     ];
 
     /** The executable types WITHOUT a destination: they act on the context or the outside world. */
-    private const array DESTINATIONLESS_STEP_TYPES = ['sub_flow', 'foreach', 'logger', 'event', 'ms_teams', 'email', 'queue_message'];
+    private const array DESTINATIONLESS_STEP_TYPES = ['sub_flow', 'foreach', 'logger', 'event', 'power_automate_webhook', 'email', 'queue_message'];
 
     /** The Email step's address fields (text or DWL): comma / semicolon separated, or a DWL list. */
     private const array EMAIL_ADDRESS_FIELDS = ['to', 'cc', 'bcc'];
@@ -1182,6 +1182,11 @@ class FlowDebugExecutor
                 // on its caller's) and, for an inner frame, its container's id.
                 'canvasDepth' => (int) ($frame['canvasDepth'] ?? $depth),
                 'innerId' => $frame['inner']['id'] ?? null,
+                // A Foreach Loop's frame: the flow variable each element is under, and how many
+                // iterations the loop runs (`iteration` above is the 0-based one running) —
+                // what the editor shows inside a running inner flow's box.
+                'itemVar' => $frame['kind'] === 'each' ? ($frame['itemVar'] ?? null) : null,
+                'iterations' => $frame['kind'] === 'each' ? \count($frame['list'] ?? []) : null,
             ],
             'executedIds' => $executedIds ?? [$step['id']],
         ];
@@ -1559,9 +1564,9 @@ class FlowDebugExecutor
             // Email: one message through Oro's mailer; the flow continues once it is sent.
             $this->sendEmail($step['name'], $config, $context);
         } else {
-            // MS Teams fires the configured Power Automate webhook with the current payload as a
-            // Teams message and the flow simply continues.
-            $this->msTeamsNotify($step['name'], $config, $context);
+            // Power Automate Webhook: the named variable POSTed to the webhook as a message card;
+            // the flow simply continues.
+            $this->powerAutomateWebhookNotify($step['name'], $config, $context);
         }
     }
 
@@ -1973,7 +1978,7 @@ class FlowDebugExecutor
      * @param array<string, mixed> $context
      */
     /**
-     * "MS Teams" notification: POSTs the standard Teams-workflow envelope (an Adaptive Card with
+     * "Power Automate Webhook" operation: POSTs the standard Teams-workflow envelope (an Adaptive Card with
      * one wrapped TextBlock) to the step's Power Automate webhook — the shape the stock
      * "post a card to a chat or channel when a webhook request is received" template consumes.
      * The message text comes from the CONFIGURED context variable (`config.message`): strings go
@@ -1984,7 +1989,7 @@ class FlowDebugExecutor
      * @param array<string, mixed> $config
      * @param array<string, mixed> $context
      */
-    private function msTeamsNotify(string $stepName, array $config, array $context): void
+    private function powerAutomateWebhookNotify(string $stepName, array $config, array $context): void
     {
         $webhook = trim((string) ($config['webhook'] ?? ''));
         $variable = trim((string) ($config['message'] ?? ''));

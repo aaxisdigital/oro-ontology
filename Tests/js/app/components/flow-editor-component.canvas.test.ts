@@ -58,9 +58,9 @@ describe('OntologyFlowEditorComponent — dropping steps from the toolbox', () =
         dropFromToolbox('endpoint', 100, 100);
         dropFromToolbox('invoke', 300, 100);
         dropFromToolbox('invoke', 300, 300);
-        dropFromToolbox('ms_teams', 500, 100);
+        dropFromToolbox('power_automate_webhook', 500, 100);
 
-        expect(tileNames()).toEqual(['endpoint-1', 'http_request-1', 'http_request-2', 'ms_teams-1']);
+        expect(tileNames()).toEqual(['endpoint-1', 'http_request-1', 'http_request-2', 'power_automate_webhook-1']);
         expect(configOf(editor, 'endpoint-1')).toEqual({enabled: true, response: '{\n    statusCode: 200,\n    body: payload\n}'});
         expect(configOf(editor, 'http_request-1')).toBeNull();
     });

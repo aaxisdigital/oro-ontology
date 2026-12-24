@@ -7,7 +7,7 @@ namespace Aaxis\Bundle\OntologyBundle\Manager;
 use Aaxis\Bundle\OntologyBundle\Entity\OntologyEntity;
 
 /**
- * The INPUTS of a Data Playground run: several entities, each bound to the script under a
+ * The INPUTS of a DWL Library run: several entities, each bound to the script under a
  * variable NAME of its own (`orders map …`, `customers filter …`). Shared by the run endpoint and
  * the saved scripts' defaults ({@see DwlScriptManager}), so both accept exactly the same lists.
  *

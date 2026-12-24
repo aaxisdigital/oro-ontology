@@ -40,7 +40,7 @@ top-level "Aaxis" menu group). Independent of the other feature bundles.
 | `OntologyData` | `aaxis_ontology_data` | latest record; `(entity, unique_id)` unique; `payload` jsonb |
 | `OntologyDataHistory` | `aaxis_ontology_data_history` | per-version diffs; `(entity, unique_id, version)` unique. **Version continuity** (v1_10): `aaxis_ontology_data_upsert` numbers records PAST whatever history survives for the unique id — insert starts at `max(history)+1`, update archives at `GREATEST(live, max(history)+1)` — because a re-created record restarting at version 1 used to CRASH this unique index on its first change (the pre-9582e03 purge deleted data but kept history; inside the async consumer that read as a logged error + a "no changes" event + a silently unchanged record). Never assume live version = history+1 |
 | `OntologyFlowEvent` | `aaxis_ontology_flow_events` | (v1_12 — REPLACED `OntologyDataEvent`/`aaxis_ontology_data_events`, dropped WITH its data) one row per flow-execution EVENT: flow_id/flow_uuid/flow_name (plain copies, NO FK — records survive flow rename/delete), `event` ∈ flow-start/flow-finish/subflow-start/subflow-finish/inner-flow-start/inner-flow-finish/flow-exception/data-upsert/log-message/step (a new kind needs the CONSUMERS RESTARTED — stale ones reject it), `datetime` TIMESTAMP(6) (microseconds — parallel consumers make insertion ids useless for ordering; the emit-time stamp is the truth; the ENTITY maps it as a STRING because Oro's global UTCDateTimeType hydrates `datetime` columns with a STRICT 'Y-m-d H:i:s' parse that rejects fractional seconds — the controller date_create()s the raw value for display, and mapping changes here need the doctrine.metadata.cache pools cleared), jsonb `payload`. Written ASYNCHRONOUSLY (topic `aaxis_ontology_flow_event` → `Async/OntologyFlowEventProcessor`, plain DBAL insert) so logging never blocks a run |
-| `OntologyDwlScript` | `aaxis_ontology_dwl_script` | (v1_16, reshaped by v1_17/v1_18 before release) a Data Playground script: owner (oro_user, CASCADE), name (unique PER OWNER), `script` text and the playground METADATA — `is_public`, `inputs` jsonb `[{entityId, name}]` (the default inputs; NOT foreign keys — gone entities are dropped by the page), `row_limit` (default MAX ROWS of the result, null = all — never a read limit). Schema in `Migrations/Schema/DwlScriptTable` (installer + v1_16) |
+| `OntologyDwlScript` | `aaxis_ontology_dwl_script` | (v1_16, reshaped by v1_17/v1_18 before release) a DWL Library script: owner (oro_user, CASCADE), name (unique PER OWNER), `script` text and the playground METADATA — `is_public`, `inputs` jsonb `[{entityId, name}]` (the default inputs; NOT foreign keys — gone entities are dropped by the page), `row_limit` (default MAX ROWS of the result, null = all — never a read limit). Schema in `Migrations/Schema/DwlScriptTable` (installer + v1_16) |
 | *(no entity — DBAL only)* | `aaxis_ontology_flow_runs` | (v1_14) the RUN INDEX, see "Run index" below: one row per run (PK flow_uuid), folded by the event consumer; what the Events page and the stale-debug sweep read |
 | *(no entity — DBAL only)* | `aaxis_ontology_flow_debug_arm` | (v1_25) the live TRIGGER BREAKPOINTS: one row per armed flow (PK flow_id, FK CASCADE), kept alive by the open editor's heartbeat and claimed by the next real run — see "TRIGGER BREAKPOINT" |
 
@@ -165,7 +165,7 @@ Key facts:
   `invalid_payload` for internal entities instead of silently storing rows nothing reads.
   Failures: `internal_entity_unwritable` (422).
   KNOWN GAPS: the paged `query()` endpoint and the Data View listing still read only
-  `aaxis_ontology_data` (empty for internal entities). The DWL popup and the Data Playground read
+  `aaxis_ontology_data` (empty for internal entities). The DWL popup and the DWL Library read
   internal entities from the Oro table since 2026-11-24 (`Manager/EntityPayloadReader`).
 - **The back-office "Add Data" modal reuses this**: `OntologyDataController::createAction` decodes the
   payload (JSON/CSV/XML), normalizes single-object-vs-array, and calls `upsertRecords()` — so the
@@ -633,11 +633,22 @@ page is the exception — it uses a normal Oro datagrid + server-side CRUD.
   the shape (JSON), `cell()` one value per column (objects/lists as JSON text). braskem7:
   digibee-orders (30k records, 5 attributes) → JSON 1.3s / 5.2 MB, CSV 0.8s, XLSX 1.7s.
 
-### Data Playground page (2026-11-24)
+### DWL Library page (2026-11-24; "Data Playground" until 2026-12-24)
 
-`aaxis_ontology_data_playground` (`/data-playground`, menu after Data View, position 70) =
-`DataPlayground/index.html.twig` + `data-playground-component.ts` + `Controller/
-OntologyDataPlaygroundController` + `Manager/DwlScriptManager` + `Manager/DwlInputs`. Saved scripts
+Renamed 2026-12-24 — the page is meant to become a LIBRARY of DWL code that flows load later.
+Renamed with it: route `aaxis_ontology_dwl_library` + path `/dwl-library` (was
+`aaxis_ontology_data_playground`, `/data-playground`; no redirect), the API paths
+`/dwl-library/api/…` (route names `aaxis_ontology_dwl_script_*` unchanged), the controller, the
+twig folder, the component (`DwlLibraryComponent`, jsmodule `dwl-library-component`), the menu
+and feature entries, the translation root `aaxis.ontology.dwl_library.*` and the CSS prefix
+`aaxis-dwl-lib`. The data model was already named after scripts and is unchanged:
+`OntologyDwlScript` / `aaxis_ontology_dwl_script` / ACLs `aaxis_ontology_dwl_script_*`. The
+Entities grid's `dwl` popup (`widgets/dwl-playground.ts`, "DWL playground") is a different
+feature and keeps its name.
+
+`aaxis_ontology_dwl_library` (`/dwl-library`, menu after Data View, position 70) =
+`DwlLibrary/index.html.twig` + `dwl-library-component.ts` + `Controller/
+OntologyDwlLibraryController` + `Manager/DwlScriptManager` + `Manager/DwlInputs`. Saved scripts
 left (~20%: filter, New, own + public ones — globe, owner name). Right:
 - LIST rows: the API collection's PADLOCK before the name (oro-tools `api-collection`: red
   `fa-lock` = private, green `fa-unlock-alt is-public` = public; the open row follows the Public
@@ -685,7 +696,7 @@ There is NO format selector: the script's own `output` header decides it (server
   `<name> (copy)` / `(copy N)`, private.
 - METADATA: the inputs and max rows are saved with the script as DEFAULTS (they count as changes).
   The run itself takes the CURRENT picks:
-  `POST /data-playground/api/run {script, inputs?, limit?}` →
+  `POST /dwl-library/api/run {script, inputs?, limit?}` →
   `{success, result: <rendered text>, format, mime, extension, inputs: [{name, records}],
   output: {rows, shown, truncated} | null}`.
 - RUN = the Entities `dwl` popup's rules: `Manager/EntityPayloadReader` (EXTRACTED from
@@ -735,7 +746,7 @@ playground. Pieces:
   `GET /entities/api/{id}/dwl/count` (`aaxis_ontology_entity_dwl_count`, exposed, same permission pair
   as the run) and refreshed from every run's `total`, so the cap can be judged against the real volume
   before running. Both endpoints go through `dwlPayloadTotal()` → `Manager/EntityPayloadReader`
-  (shared with the Data Playground), which reads and counts like a flow's Entity Read: INTERNAL
+  (shared with the DWL Library), which reads and counts like a flow's Entity Read: INTERNAL
   entities from the Oro table (`OroEntityReader::readAll`, `COUNT` on the class — they read nothing
   before 2026-11-24, the gap the user hit), bucket-backed ones from the bucket, the rest from
   `aaxis_ontology_data`. An internal entity whose name is no readable Oro class fails the RUN like a
@@ -1059,10 +1070,12 @@ subflow; a step TYPE, distinct from the flow TYPE 'subflow' and from the "Call S
 `sub_flow`) · Flow Control: Choice (an "if")/Call Subflow (`sub_flow`)/Foreach Loop
 (`foreach`, IMPLEMENTED — see the step docs)/Inner Flow (`inner_flow`, a CONTAINER — see the
 step docs) · Operations: DWL transform/Entity
-Read/Entity Write/HTTP Request/SQL Query/Queue Message (`queue_message`)/Invoke PHP
+Read/Entity Write/HTTP Request/Power Automate Webhook (`power_automate_webhook` — the "MS Teams"
+notification, `ms_teams`, until 2026-12-24; stored `ms_teams` steps are NOT migrated: they show
+as BROKEN elements, see below)/SQL Query/Queue Message (`queue_message`)/Invoke PHP
 (`invoke_php`, IMPLEMENTED — see the step docs) · File Operations:
-Read File/Write File/List Folder/Delete/Rename · Notification: Logger + Event + Email + MS Teams
-(`logger`, `event`, `email`, `ms_teams` — all IMPLEMENTED, see the step docs; no placeholder
+Read File/Write File/List Folder/Delete/Rename · Notification: Logger + Event + Email
+(`logger`, `event`, `email` — all IMPLEMENTED, see the step docs; no placeholder
 types are left)) is the step palette; the Triggers are Schedule / Endpoint / Entity change /
 Message Queue / Subflow (see "Event triggers" below). Element VISIBILITY is System Configuration
 (Aaxis Ontology → Flow Elements: one `flow_element_<type>` boolean per toolbox item — defaults
@@ -1071,9 +1084,23 @@ ALL ON except event; entity_change and email were off while they did nothing, un
 rule): the editor HARVESTS every type's category/icon/label from these nodes and stored flows may
 carry hidden types, so removing them from the DOM would crash the canvas. A section whose items
 are all hidden hides fully. Hiding only affects the palette — hidden types stay valid, editable
-and runnable in existing flows. Each SECTION collapses via the
-+/- at the right of its title (`data-role="toolbox-section-toggle"` → `.is-collapsed` hides the
-items; in-memory only, every load starts expanded). The toolbox's position/visibility are a
+and runnable in existing flows. Each SECTION collapses with a click ANYWHERE on its title (the
+label or the +/-; the delegated handler sits on `.aaxis-flow-editor__toolbox-section-title`, so
+the +/- inside it toggles once) (`data-role="toolbox-section-toggle"` → `.is-collapsed` hides the
+items; twig `data-section` = the section key). ACCORDION (2026-12-24, window state, in memory):
+`openToolboxStartSection()` — at initialize and on every `loadTab` — opens ONLY Triggers while
+the canvas has no trigger and ONLY Operations once it has one (the first visible section when
+that one is hidden); opening a section collapses the others. Expand all sets
+`toolboxMultiOpen` (several stay open, nothing is auto-collapsed, a tab switch leaves them
+alone) until Collapse all — or until the user collapses all but one themselves.
+BROKEN ELEMENTS (2026-12-24): a design step whose type the toolbox does not offer (a removed or
+renamed element, e.g. `ms_teams`) no longer makes the design "corrupted": `registerBrokenTypes()`
+gives it a `broken` StepMeta (fa-chain-broken, label "Unknown element (<type>)") — a dashed
+`is-broken` tile, always red, whose popup only names it and says to remove it; paste refuses it.
+Server: `FlowStepConfigRules`' default arm is now FALSE (every known type has an arm, so only
+unknown types reach it — they were silently skipped no-ops before), `problemReport()` names it
+(`flow_manager.unknown_step_type`), so it cannot run; and a save holding one is refused 422 with
+that message (`FlowStepValidator::unknownTypeError()`, before `normalize`). The toolbox's position/visibility are a
 WORKSPACE preference, NOT flow state: saved to localStorage (`aaxis.ontology.flowEditor.toolbox`,
 one spot shared by every flow — `saveToolboxState()` on drag end / visibility toggle,
 `restoreToolboxState()` at load) and deliberately ABSENT from `currentDesign()` (a stored spot
@@ -1320,10 +1347,10 @@ php://stderr on stdout-collector deployments, so flow lines follow the app's log
 '@logger', because Oro's LoggerBundle
 keeps the default handlers at ERROR unless the temporary "detailed logs" level is raised, which
 would silently swallow the lines.
-**ms_teams** ("MS Teams", `msTeamsSection`) posts a message into a Teams chat/channel through a
+**power_automate_webhook** ("Power Automate Webhook", `powerAutomateWebhookSection`) posts a message into a Teams chat/channel through a
 Power Automate webhook: settings `Name | Message variable` + the Webhook URL (a PLAIN textarea,
 not DWL — validator arm: `message` filled + a `filter_var`-valid URL starting https://, domain
-deliberately NOT restricted to powerplatform.com). Executor arm (`msTeamsNotify`, no destination —
+deliberately NOT restricted to powerplatform.com). Executor arm (`powerAutomateWebhookNotify`, no destination —
 before the destination gate): reads the NAMED context variable (undefined = step failure),
 stringifies non-strings (scalars via var_export, structures as pretty JSON) and POSTs the stock
 Teams-workflow envelope — `{type: message, attachments: [adaptive card]}` with one wrapped
@@ -1479,6 +1506,20 @@ ELEMENT red, not the invoker. DEBUG: `openInnerFrame()` pushes a frame on the ca
 (flowName = the box name), `debugFrameKey()` keys marks by canvasDepth so inner frames paint the
 SAME tab, `isRootCanvas()` decides rootExecuted vs trails, a stepped-OVER inner invoker returns
 the inner ids in its own `executedIds`, and a 'reentered' inner tick wipes only that box's marks.
+RUNNING BOXES (2026-12-24): an inner flow is light ORANGE (`is-debug-running`) from the tick that
+enters it until its invoker completes, then green — `trackInnerRuns()` keeps
+`session.innerRuns[<canvas key>][<box id>]` (added on every tick whose frame is inside the box;
+removed when an invoker whose `config.inner` is that box appears in the executed ids while the
+walk is no longer inside it: the 'returned' tick, or an invoker stepped over / run through),
+and the box id stays out of the green marks while it runs (the 'entered' tick reports the box as
+executed). An 'entered' tick wipes the box and its elements too, so the SAME inner flow called a
+second time starts orange and white again. A Foreach Loop's box shows
+`<item variable> · index <i> (<i+1> of <n>)` centred inside its bottom edge
+(`.aaxis-flow-editor__inner-progress`, `debug_inner_progress`), fed by the frame's new `itemVar`
+and `iterations` (`debugResponse`, each-kind frames only) and the tick's `iteration`.
+`paintInnerRuns()` repaints after every tick and tab switch; `clearDebugMarks()` drops it all.
+Verified against flow 57 on braskem7 (two Foreach Loops over one inner flow): entered → 3×
+reentered → returned (foreach_loop-1), then entered again → … → returned (foreach_loop-2).
 Every visibility
 toggle calls `reposition()` and the panel is viewport-capped (`max-height` + scrolling middle) so
 Cancel/Confirm always stay reachable. The modal blocks Confirm on missing

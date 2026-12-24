@@ -2,12 +2,12 @@ import $ from 'jquery';
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
 import messenger from 'oroui/js/messenger';
 import mediator from 'oroui/js/mediator';
-import DataPlaygroundComponent, {inputNameFor, isInputName} from '../../../../Resources/js-src/app/components/data-playground-component';
+import DwlLibraryComponent, {inputNameFor, isInputName} from '../../../../Resources/js-src/app/components/dwl-library-component';
 import {FakeDialog, flush, jsonResponse, pageElement, resetFakes, stubFetch} from '../../helpers/page-mocks';
 
 vi.mock('aaxiscommon/js/app/widgets/dialog', async () => (await import('../../helpers/page-mocks')).dialogModule());
 
-const T = (key: string): string => `aaxis.ontology.data_playground.${key}`;
+const T = (key: string): string => `aaxis.ontology.dwl_library.${key}`;
 const LIST = 'aaxis_ontology_dwl_script_list';
 const RUN = 'aaxis_ontology_dwl_script_run';
 const CREATE = 'aaxis_ontology_dwl_script_create';
@@ -43,14 +43,14 @@ describe('isInputName / inputNameFor', () => {
     });
 });
 
-describe('DataPlaygroundComponent', () => {
+describe('DwlLibraryComponent', () => {
     let $el: any;
     let component: any;
 
     beforeEach(() => {
         resetFakes();
         vi.spyOn(document, 'cookie', 'get').mockReturnValue('_csrf=tok');
-        window.history.replaceState(null, '', '/data-playground');
+        window.history.replaceState(null, '', '/dwl-library');
     });
 
     afterEach(() => {
@@ -61,24 +61,24 @@ describe('DataPlaygroundComponent', () => {
     });
 
     async function mount(routes: Record<string, any> = {}, options: Record<string, unknown> = {}): Promise<ReturnType<typeof stubFetch>> {
-        $el = pageElement('<div data-role="playground"></div>');
+        $el = pageElement('<div data-role="dwl-library"></div>');
         const fetchSpy = stubFetch({
             [LIST]: jsonResponse({scripts: SCRIPTS.map(s => ({...s})), entities: ENTITIES}),
             [COUNT]: (url: string) => jsonResponse({success: true, total: url.includes('id=10') ? 1695 : 20}),
             ...routes
         });
-        component = new (DataPlaygroundComponent as any)({_sourceElement: $el, canCreate: true, canEdit: true, canDelete: true, ...options});
+        component = new (DwlLibraryComponent as any)({_sourceElement: $el, canCreate: true, canEdit: true, canDelete: true, ...options});
         await flush();
 
         return fetchSpy;
     }
 
     const q = (role: string): any => $el.find(`[data-role="${role}"]`);
-    const items = (): string[] => q('script-list').find('.aaxis-dwl-pg__item-name').map((_i: number, el: HTMLElement) => el.textContent).get();
-    const item = (name: string): any => q('script-list').find('.aaxis-dwl-pg__item').filter((_i: number, el: HTMLElement) => $(el).find('.aaxis-dwl-pg__item-name').text() === name);
+    const items = (): string[] => q('script-list').find('.aaxis-dwl-lib__item-name').map((_i: number, el: HTMLElement) => el.textContent).get();
+    const item = (name: string): any => q('script-list').find('.aaxis-dwl-lib__item').filter((_i: number, el: HTMLElement) => $(el).find('.aaxis-dwl-lib__item-name').text() === name);
     const sent = (spy: any, route: string): any[] => spy.mock.calls.filter((c: any[]) => String(c[0]).includes(route)).map((c: any[]) => (c[1]?.body ? JSON.parse(c[1].body) : null));
     const typeCode = (text: string): void => {
-        $el.find('.aaxis-dwl-pg__script').val(text).trigger('input');
+        $el.find('.aaxis-dwl-lib__script').val(text).trigger('input');
     };
     const shown = (): boolean[] => ['script-save', 'script-copy'].map(role => !q(role).prop('hidden'));
     const lock = (name: string): string => {
@@ -89,8 +89,8 @@ describe('DataPlaygroundComponent', () => {
     /** Each chip as "name ← entity · count" (count only once known). */
     const chips = (): string[] => q('input-chip').map((_i: number, el: HTMLElement) => {
         const $chip = $(el);
-        const count = $chip.find('.aaxis-dwl-pg__input-count').text();
-        return `${$chip.find('.aaxis-dwl-pg__input-name').text()} ← ${$chip.find('.aaxis-dwl-pg__input-entity').text()}${count ? ` · ${count}` : ''}`;
+        const count = $chip.find('.aaxis-dwl-lib__input-count').text();
+        return `${$chip.find('.aaxis-dwl-lib__input-name').text()} ← ${$chip.find('.aaxis-dwl-lib__input-entity').text()}${count ? ` · ${count}` : ''}`;
     }).get();
     const options = (): string[] => q('input-entities').children().map((_i: number, el: HTMLElement) => el.textContent).get();
     const pick = (name: string): void => {
@@ -108,23 +108,23 @@ describe('DataPlaygroundComponent', () => {
         expect(q('script-draft').hasClass('is-active')).toBe(true);
         // The API collection's padlock before each name: red lock = private, green unlocked = public.
         expect([lock('alpha'), lock('beta'), lock('shared report')]).toEqual(['private', 'public', 'public']);
-        expect(item('shared report').find('.aaxis-dwl-pg__item-owner').text()).toBe('Ann Lee');
+        expect(item('shared report').find('.aaxis-dwl-lib__item-owner').text()).toBe('Ann Lee');
         // A trash on the user's own saved scripts only.
         expect([trash('alpha').length, trash('beta').length, trash('shared report').length]).toEqual([1, 1, 0]);
         expect(q('script-draft').find('[data-role="script-item-delete"]')).toHaveLength(0);
         expect(q('script-delete')).toHaveLength(0);
 
         // Public first, then the name and the inputs, the actions last.
-        expect($el.find('.aaxis-dwl-pg__head').children().map((_i: number, el: HTMLElement) => el.className.split(' ').pop()).get())
-            .toEqual(['aaxis-dwl-pg__public', 'aaxis-dwl-pg__name', 'aaxis-dwl-pg__inputs', 'aaxis-dwl-pg__head-actions']);
+        expect($el.find('.aaxis-dwl-lib__head').children().map((_i: number, el: HTMLElement) => el.className.split(' ').pop()).get())
+            .toEqual(['aaxis-dwl-lib__public', 'aaxis-dwl-lib__name', 'aaxis-dwl-lib__inputs', 'aaxis-dwl-lib__head-actions']);
         // Result, its status, max rows, Run and Save as… share one row; no format selector.
-        expect($el.find('.aaxis-dwl-pg__result-head').children().map((_i: number, el: HTMLElement) => el.dataset.role || el.className.split(' ').pop()).get())
-            .toEqual(['aaxis-dwl-pg__result-label', 'run-status', 'aaxis-dwl-pg__limit', 'run-limit', 'run', 'save-as']);
+        expect($el.find('.aaxis-dwl-lib__result-head').children().map((_i: number, el: HTMLElement) => el.dataset.role || el.className.split(' ').pop()).get())
+            .toEqual(['aaxis-dwl-lib__result-label', 'run-status', 'aaxis-dwl-lib__limit', 'run-limit', 'run', 'save-as']);
         expect(q('render')).toHaveLength(0);
 
         expect(chips()).toEqual([]);
         expect(q('input-add').text()).toContain(T('input_add'));
-        expect($el.find('.aaxis-dwl-pg__script').val()).toBe('output application/json\n---\npayload');
+        expect($el.find('.aaxis-dwl-lib__script').val()).toBe('output application/json\n---\npayload');
         expect([q('run-limit-on').prop('checked'), q('run-limit').val()]).toEqual([true, '100']);
         expect(shown()).toEqual([true, false]);
         expect(q('script-save').prop('disabled')).toBe(true);
@@ -158,7 +158,7 @@ describe('DataPlaygroundComponent', () => {
     });
 
     it('reopens the script named in the URL', async () => {
-        window.history.replaceState(null, '', '/data-playground?script=2');
+        window.history.replaceState(null, '', '/dwl-library?script=2');
         await mount();
 
         expect(item('beta').hasClass('is-active')).toBe(true);
@@ -171,7 +171,7 @@ describe('DataPlaygroundComponent', () => {
         q('script-filter').val('ar').trigger('input');
         expect(items()).toEqual([T('untitled'), 'shared report']);
         q('script-filter').val('zzz').trigger('input');
-        expect($el.find('.aaxis-dwl-pg__empty').text()).toBe(T('no_match'));
+        expect($el.find('.aaxis-dwl-lib__empty').text()).toBe(T('no_match'));
     });
 
     it('narrows the entity list to one system through the optional System select, kept for the next input', async () => {
@@ -191,7 +191,7 @@ describe('DataPlaygroundComponent', () => {
         q('input-filter').val('line').trigger('input');
         expect(options()).toEqual(['ERP', 'order-line']);
         q('input-filter').val('lead').trigger('input');
-        expect(q('input-entities').find('.aaxis-dwl-pg__empty').text()).toBe(T('input_none'));
+        expect(q('input-entities').find('.aaxis-dwl-lib__empty').text()).toBe(T('input_none'));
         q('input-filter').val('').trigger('input');
         pick('Order');
         await flush();
@@ -219,7 +219,7 @@ describe('DataPlaygroundComponent', () => {
         q('input-filter').val('crm').trigger('input');
         expect(options()).toEqual(['CRM', 'Lead']);
         q('input-filter').val('zzz').trigger('input');
-        expect(q('input-entities').find('.aaxis-dwl-pg__empty').text()).toBe(T('input_none'));
+        expect(q('input-entities').find('.aaxis-dwl-lib__empty').text()).toBe(T('input_none'));
         q('input-filter').val('order').trigger('input');
         pick('order-line');
         await flush();
@@ -228,15 +228,15 @@ describe('DataPlaygroundComponent', () => {
         expect(q('input-entity').filter('.is-selected').text()).toBe('order-line');
         expect(q('input-hint').text()).toBe(T('input_hint'));
         // The untouched pass-through script reads the first input.
-        expect($el.find('.aaxis-dwl-pg__script').val()).toBe('output application/json\n---\norder_line');
+        expect($el.find('.aaxis-dwl-lib__script').val()).toBe('output application/json\n---\norder_line');
 
         // Picking another entity keeps a name the page chose in step — and the script with it.
         pick('Order');
         await flush();
         expect(chips()).toEqual(['Order ← Order · 1,695']);
-        expect($el.find('.aaxis-dwl-pg__script').val()).toBe('output application/json\n---\nOrder');
+        expect($el.find('.aaxis-dwl-lib__script').val()).toBe('output application/json\n---\nOrder');
         rename('orders');
-        expect($el.find('.aaxis-dwl-pg__script').val()).toBe('output application/json\n---\norders');
+        expect($el.find('.aaxis-dwl-lib__script').val()).toBe('output application/json\n---\norders');
         q('input-menu-done').trigger('click');
         expect(q('input-menu')).toHaveLength(0);
 
@@ -246,7 +246,7 @@ describe('DataPlaygroundComponent', () => {
         await flush();
         expect(chips()).toEqual(['orders ← Order · 1,695', 'order_line ← order-line · 20']);
         // Two inputs: the script is the user's business now.
-        expect($el.find('.aaxis-dwl-pg__script').val()).toBe('output application/json\n---\norders');
+        expect($el.find('.aaxis-dwl-lib__script').val()).toBe('output application/json\n---\norders');
         expect(q('run').prop('disabled')).toBe(false);
     });
 
@@ -257,7 +257,7 @@ describe('DataPlaygroundComponent', () => {
         q('input-add').trigger('click');
         pick('Order');
 
-        expect($el.find('.aaxis-dwl-pg__script').val()).toBe('my code');
+        expect($el.find('.aaxis-dwl-lib__script').val()).toBe('my code');
     });
 
     it('marks an input whose name cannot be a variable or is taken, and blocks Run and Save until fixed', async () => {
@@ -290,7 +290,7 @@ describe('DataPlaygroundComponent', () => {
     it('drops an input left without an entity, and removes inputs from the chip or the dropdown', async () => {
         await mount();
         q('input-add').trigger('click');
-        $el.find('.aaxis-dwl-pg__script')[0].dispatchEvent(new MouseEvent('pointerdown', {bubbles: true}));
+        $el.find('.aaxis-dwl-lib__script')[0].dispatchEvent(new MouseEvent('pointerdown', {bubbles: true}));
         expect(q('input-menu')).toHaveLength(0);
         expect(chips()).toEqual([]);
 
@@ -486,16 +486,16 @@ describe('DataPlaygroundComponent', () => {
         await flush();
         q('script-public').prop('checked', false).trigger('change');
         typeCode('x');
-        expect(item('beta').find('.aaxis-dwl-pg__item-dirty')).toHaveLength(1);
+        expect(item('beta').find('.aaxis-dwl-lib__item-dirty')).toHaveLength(1);
 
-        $el.find('.aaxis-dwl-pg__script').trigger($.Event('keydown', {key: 'Enter', ctrlKey: true}));
-        $el.find('.aaxis-dwl-pg__script').trigger($.Event('keydown', {key: 's', metaKey: true}));
+        $el.find('.aaxis-dwl-lib__script').trigger($.Event('keydown', {key: 'Enter', ctrlKey: true}));
+        $el.find('.aaxis-dwl-lib__script').trigger($.Event('keydown', {key: 's', metaKey: true}));
         await flush();
 
         expect(sent(spy, RUN)).toHaveLength(1);
         expect(String(spy.mock.calls.find((c: any[]) => String(c[0]).includes(UPDATE))[0])).toContain('id=2');
         expect(sent(spy, UPDATE)).toEqual([{name: 'beta', script: 'x', public: false, inputs: [], limit: 100}]);
-        expect(item('beta').find('.aaxis-dwl-pg__item-dirty')).toHaveLength(0);
+        expect(item('beta').find('.aaxis-dwl-lib__item-dirty')).toHaveLength(0);
         // The run on screen survives the save.
         expect(q('result').val()).toBe('1');
     });
@@ -578,7 +578,7 @@ describe('DataPlaygroundComponent', () => {
         expect(String(spy.mock.calls.find((c: any[]) => String(c[0]).includes(DELETE))[0])).toContain('id=2');
         expect(items()).toEqual(['alpha', 'shared report']);
         expect(item('alpha').hasClass('is-active')).toBe(true);
-        expect($el.find('.aaxis-dwl-pg__script').val()).toBe('work in progress');
+        expect($el.find('.aaxis-dwl-lib__script').val()).toBe('work in progress');
     });
 
     it('flashes a delete that fails', async () => {
@@ -601,7 +601,7 @@ describe('DataPlaygroundComponent', () => {
         expect(dialog.options.title).toBe(T('discard_title'));
         dialog.$content.find('.btn:not(.btn-primary)').trigger('click');
         expect(q('script-draft').hasClass('is-active')).toBe(true);
-        expect($el.find('.aaxis-dwl-pg__script').val()).toBe('unsaved work');
+        expect($el.find('.aaxis-dwl-lib__script').val()).toBe('unsaved work');
 
         item('beta').trigger('click');
         FakeDialog.instances.at(-1)!.$content.find('.btn-primary').trigger('click');

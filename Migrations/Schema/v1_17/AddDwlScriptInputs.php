@@ -10,7 +10,7 @@ use Oro\Bundle\MigrationBundle\Migration\Migration;
 use Oro\Bundle\MigrationBundle\Migration\QueryBag;
 
 /**
- * Data Playground scripts run against SEVERAL named inputs: adds the jsonb `inputs` list and moves
+ * DWL Library scripts run against SEVERAL named inputs: adds the jsonb `inputs` list and moves
  * the first shape's single input into it (`entity_id` → `[{entityId, name: payload}]`). v1_18 then
  * drops the old columns. A table created by v1_16's current definition already has `inputs` and no
  * `entity_id` — nothing to do then.

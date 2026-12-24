@@ -156,6 +156,7 @@
                                 {key: 'entity_read', icon: 'fa-download'},
                                 {key: 'entity_write', icon: 'fa-upload'},
                                 {key: 'invoke', icon: 'fa-bolt'},
+                                {key: 'power_automate_webhook', icon: 'fa-share-square-o'},
                                 {key: 'sql_query', icon: 'fa-table'},
                                 {key: 'queue_message', icon: 'fa-paper-plane'},
                                 {key: 'invoke_php', icon: 'fa-code'}
@@ -170,8 +171,7 @@
                             {key: 'notification', category: 'operation', items: [
                                 {key: 'logger', icon: 'fa-list-alt'},
                                 {key: 'event', icon: 'fa-flag-o'},
-                                {key: 'email', icon: 'fa-envelope-o'},
-                                {key: 'ms_teams', icon: 'fa-windows'}
+                                {key: 'email', icon: 'fa-envelope-o'}
                             ]}
                         ] %}
                         {% for section in sections %}
@@ -180,7 +180,7 @@
                                type's category/icon/label from these nodes, and stored flows may
                                carry hidden types. A section with no visible item hides fully. #}
                             {% set visibleCount = section.items|filter(item => oro_config_value('aaxis_ontology.flow_element_' ~ item.key))|length %}
-                            <div class="aaxis-flow-editor__toolbox-section"{% if visibleCount == 0 %} hidden{% endif %}>
+                            <div class="aaxis-flow-editor__toolbox-section" data-section="{{ section.key }}"{% if visibleCount == 0 %} hidden{% endif %}>
                                 <div class="aaxis-flow-editor__toolbox-section-title">
                                     {{ ('aaxis.ontology.flow_editor.toolbox.section.' ~ section.key)|trans }}
                                     <button type="button" class="aaxis-flow-editor__toolbox-section-toggle"

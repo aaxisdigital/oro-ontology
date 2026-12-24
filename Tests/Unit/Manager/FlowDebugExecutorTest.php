@@ -358,7 +358,7 @@ class FlowDebugExecutorTest extends FlowDebugExecutorTestCase
         $this->runStep('event', ['value' => '1/0', 'value_dwl' => true]);
     }
 
-    // --- MS Teams --------------------------------------------------------------------------------
+    // --- Power Automate Webhook --------------------------------------------------------------------------------
 
     /**
      * @dataProvider teamsMessages
@@ -368,7 +368,7 @@ class FlowDebugExecutorTest extends FlowDebugExecutorTestCase
         $this->responses[] = new MockResponse('', ['http_code' => 202]);
 
         $this->executor->execute(
-            [self::step('t', 'cron'), self::step('d', 'dwl_transform', ['code' => 'v', 'destination' => 'msg']), self::step('m', 'ms_teams', ['webhook' => ' HTTPS://hooks.example/x ', 'message' => 'msg'])],
+            [self::step('t', 'cron'), self::step('d', 'dwl_transform', ['code' => 'v', 'destination' => 'msg']), self::step('m', 'power_automate_webhook', ['webhook' => ' HTTPS://hooks.example/x ', 'message' => 'msg'])],
             [self::link('t', 'd'), self::link('d', 'm')],
             [],
             null,
@@ -406,7 +406,7 @@ class FlowDebugExecutorTest extends FlowDebugExecutorTestCase
         }
         $this->expectExceptionMessage($message);
 
-        $this->runStep('ms_teams', $config, ['x' => 1]);
+        $this->runStep('power_automate_webhook', $config, ['x' => 1]);
     }
 
     public static function brokenTeamsSteps(): array

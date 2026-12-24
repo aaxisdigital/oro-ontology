@@ -32,7 +32,7 @@ services:
             - { name: container.service_subscriber, id: Aaxis\Bundle\OntologyBundle\Manager\OntologyDataApiManager, key: Aaxis\Bundle\OntologyBundle\Manager\OntologyDataApiManager }
             - { name: container.service_subscriber, id: Aaxis\Bundle\OntologyBundle\Manager\BucketEntityDataStore, key: Aaxis\Bundle\OntologyBundle\Manager\BucketEntityDataStore }
 
-    Aaxis\Bundle\OntologyBundle\Controller\OntologyDataPlaygroundController:
+    Aaxis\Bundle\OntologyBundle\Controller\OntologyDwlLibraryController:
         calls:
             - [setContainer, ['@Psr\Container\ContainerInterface']]
         tags:

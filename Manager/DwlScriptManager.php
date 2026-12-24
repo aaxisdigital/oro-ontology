@@ -12,7 +12,7 @@ use Doctrine\Persistence\ObjectManager;
 use Oro\Bundle\UserBundle\Entity\User;
 
 /**
- * The Data Playground's saved scripts ({@see OntologyDwlScript}): who sees what, and the rules a
+ * The DWL Library's saved scripts ({@see OntologyDwlScript}): who sees what, and the rules a
  * script and its metadata must meet to be saved. Scripts are PRIVATE to their owner unless
  * PUBLIC; only the owner changes or deletes one (the controller enforces that with
  * {@see OntologyDwlScript::isOwnedBy()}).
@@ -57,7 +57,7 @@ class DwlScriptManager
      * Applies `{name, script, public, inputs, limit}` to the script and stores it (inputs:
      * `[{entityId, name}]`, {@see DwlInputs}; limit: the default max rows per input, null = all).
      * Returns null when saved, else the reason as a translation key suffix
-     * (`aaxis.ontology.data_playground.<reason>`; `name_too_long` takes `%max%`).
+     * (`aaxis.ontology.dwl_library.<reason>`; `name_too_long` takes `%max%`).
      *
      * @param array<string, mixed> $body
      */

@@ -57,7 +57,7 @@ function entity(overrides: Record<string, unknown> = {}): any {
         id: 10, name: 'Order', displayName: 'Orders', uniqueAttribute: 'id', enabled: true, storageMode: 'default',
         systemId: 1, systemName: 'ERP', attributeCount: 2,
         attributes: [{name: 'id', datatype: 'number', required: true}, {name: 'total', datatype: 'number', required: false}],
-        recordCount: 7, flowCount: 0, ...overrides
+        recordCount: 7, ...overrides
     };
 }
 
@@ -109,7 +109,7 @@ describe('OntologyEntityComponent', () => {
             const {grid} = mount();
 
             expect(grid.options.columns.map((c: any) => c.key)).toEqual([
-                'name', 'systemName', 'uniqueAttribute', 'attributeCount', 'recordCount', 'flowCount', 'enabled'
+                'name', 'systemName', 'uniqueAttribute', 'attributeCount', 'recordCount', 'enabled'
             ]);
             expect(grid.options.gridKey).toBe('ontology-entity');
             expect(grid.options.preferencesUrl).toBe('/aaxis_common_grid_preference_get?gridKey=ontology-entity');

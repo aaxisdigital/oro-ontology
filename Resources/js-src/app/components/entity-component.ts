@@ -59,8 +59,6 @@ interface EntityRecord {
     readerAttributes?: string[];
     /** Stored records (ontology data for external systems, the OroCommerce table for internal). */
     recordCount: number;
-    /** How many flows reference this entity (not implemented yet — currently 0). */
-    flowCount: number;
 }
 
 /** An OroCommerce entity field offered when the selected system is internal. */
@@ -177,7 +175,6 @@ class OntologyEntityComponent extends BaseComponent {
                     render: (row: EntityRecord) => this.renderAttributesCell(row)
                 },
                 {key: 'recordCount', label: __('aaxis.ontology.entity.record_count.label'), type: 'number', width: '110px'},
-                {key: 'flowCount', label: __('aaxis.ontology.entity.flow_count.label'), type: 'number', width: '110px'},
                 {key: 'enabled', label: __('aaxis.ontology.entity.enabled.label'), type: 'boolean', width: '120px'}
             ],
             actions,

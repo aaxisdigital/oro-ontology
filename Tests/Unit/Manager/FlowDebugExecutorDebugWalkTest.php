@@ -69,7 +69,7 @@ class FlowDebugExecutorDebugWalkTest extends FlowDebugExecutorTestCase
         $entered = $this->tick($blob, steps: $steps);
 
         self::assertSame('entered', $entered['response']['transition']);
-        self::assertSame(['flowId' => 20, 'flowName' => 'Enrich', 'depth' => 1, 'canvasDepth' => 1, 'innerId' => null], $entered['response']['frame']);
+        self::assertSame(['flowId' => 20, 'flowName' => 'Enrich', 'depth' => 1, 'canvasDepth' => 1, 'innerId' => null, 'itemVar' => null, 'iterations' => null], $entered['response']['frame']);
     }
 
     public function testStepsIntoASubflowFrameByFrame(): void
@@ -84,7 +84,7 @@ class FlowDebugExecutorDebugWalkTest extends FlowDebugExecutorTestCase
             'done' => false,
             'transition' => null,
             'iteration' => null,
-            'frame' => ['flowId' => 1, 'flowName' => 'Main', 'depth' => 0, 'canvasDepth' => 0, 'innerId' => null],
+            'frame' => ['flowId' => 1, 'flowName' => 'Main', 'depth' => 0, 'canvasDepth' => 0, 'innerId' => null, 'itemVar' => null, 'iterations' => null],
             'executedIds' => ['t'],
             'context' => ['flowUuid' => 'run-uuid'],
             'next' => ['id' => 'a', 'name' => 'Init', 'type' => 'dwl_transform'],
@@ -98,7 +98,7 @@ class FlowDebugExecutorDebugWalkTest extends FlowDebugExecutorTestCase
         $entered = $this->tick($second['blob']);
         self::assertSame('entered', $entered['response']['transition']);
         self::assertSame(['id' => 'st', 'name' => 'Enrich', 'type' => 'subflow'], $entered['response']['step']);
-        self::assertSame(['flowId' => 20, 'flowName' => 'Enrich', 'depth' => 1, 'canvasDepth' => 1, 'innerId' => null], $entered['response']['frame']);
+        self::assertSame(['flowId' => 20, 'flowName' => 'Enrich', 'depth' => 1, 'canvasDepth' => 1, 'innerId' => null, 'itemVar' => null, 'iterations' => null], $entered['response']['frame']);
         self::assertSame(0, $entered['response']['index']);
         self::assertSame(2, $entered['response']['total']);
         self::assertSame(['id' => 'sa', 'name' => 'Add', 'type' => 'dwl_transform'], $entered['response']['next']);

@@ -22,8 +22,8 @@ aaxis:
             aaxis_ontology_data_view:
                 label: Data View
                 description: Consolidated view of the data model
-            aaxis_ontology_data_playground:
-                label: Data Playground
+            aaxis_ontology_dwl_library:
+                label: DWL Library
                 description: Saved DataWeave scripts run against the ontology's data
         feature:
             label: 'Ontology'
@@ -174,8 +174,8 @@ aaxis:
                     label: 'Notification: Event'
                 email:
                     label: 'Notification: Email'
-                ms_teams:
-                    label: 'Notification: MS Teams'
+                power_automate_webhook:
+                    label: 'Operations: Power Automate Webhook'
             api:
                 title: 'Data API'
                 read_enabled:
@@ -262,11 +262,11 @@ aaxis:
             entity_label: Event
             entity_plural_label: Events
         ontologydwlscript:
-            entity_label: Data Playground Script
-            entity_plural_label: Data Playground Scripts
+            entity_label: DWL Library Script
+            entity_plural_label: DWL Library Scripts
 
-        data_playground:
-            title: Data Playground
+        dwl_library:
+            title: DWL Library
             script_empty: 'The script is empty.'
             name_required: 'Give the script a name.'
             name_too_long: 'The name can be at most %max% characters.'
@@ -407,12 +407,13 @@ aaxis:
         flow_manager:
             name_required: 'Please enter a name.'
             name_unique: 'A flow with this name already exists.'
-            trigger_required: 'The flow needs a trigger element (Schedule, Endpoint, Entity change or Subflow) — add one before saving.'
+            trigger_required: 'The flow needs a trigger element (Schedule, Endpoint, Entity change, Message Queue or Subflow) — add one before saving.'
             edit_builtin_forbidden: 'This is a built-in flow and cannot be edited.'
             delete_builtin_forbidden: 'This is a built-in flow and cannot be deleted.'
             step_names_unique: 'Step names must be unique within the flow.'
             invalid_cron: 'Step "{{ name }}" has an invalid cron expression.'
             invalid_step_config: 'Step "{{ name }}" has an incomplete or invalid configuration.'
+            unknown_step_type: 'Step "{{ name }}" is a "{{ type }}" element, which no longer exists: remove it from the flow.'
             invalid_dwl: 'Step "{{ name }}" has an invalid DWL script: {{ error }}'
         flow_portability:
             invalid_format: 'This file is not a valid flow export.'
@@ -489,7 +490,7 @@ aaxis:
                     logger: 'Logger'
                     event: 'Event'
                     email: 'Email'
-                    ms_teams: 'MS Teams'
+                    power_automate_webhook: 'Power Automate Webhook'
         flow_view:
             add_button: 'Add Flow'
             import_button: 'Import Flow'

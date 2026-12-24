@@ -154,7 +154,7 @@ class OntologyEntityControllerTest extends TestCase
                     ['name' => ' ', 'datatype' => 'text', 'required' => false, 'enabled' => true],
                 ],
                 'readerAttributes' => ['id', 'qty'],
-                'recordCount' => 7, 'flowCount' => 0,
+                'recordCount' => 7,
             ],
             $o
         );

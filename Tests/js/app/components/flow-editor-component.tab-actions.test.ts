@@ -171,6 +171,91 @@ describe('OntologyFlowEditorComponent — tab bar actions', () => {
     });
 });
 
+describe('OntologyFlowEditorComponent — the toolbox opens one section at a time', () => {
+    useFlowEditorEnv(FlowEditorComponent);
+
+    const openSections = (): string[] => $('.aaxis-flow-editor__toolbox-section').not('.is-collapsed')
+        .map((_i: number, el: HTMLElement) => String(el.dataset.section)).get();
+    const toggle = (section: string): void => {
+        $(`.aaxis-flow-editor__toolbox-section[data-section="${section}"] [data-role="toolbox-section-toggle"]`).trigger('click');
+    };
+
+    it('starts on Triggers for a flow without a trigger', () => {
+        createEditor();
+        expect(openSections()).toEqual(['triggers']);
+    });
+
+    it('starts on Operations when the flow has a trigger', () => {
+        createEditor({flow: simpleFlow()});
+        expect(openSections()).toEqual(['operations']);
+    });
+
+    it('opens and closes a section with a click anywhere on its title, not only its +/-', () => {
+        createEditor();
+        $('.aaxis-flow-editor__toolbox-section[data-section="operations"] .aaxis-flow-editor__toolbox-section-title').trigger('click');
+        expect(openSections()).toEqual(['operations']);
+        expect($('[data-section="operations"] [data-role="toolbox-section-toggle"] .fa').hasClass('fa-minus')).toBe(true);
+        $('.aaxis-flow-editor__toolbox-section[data-section="operations"] .aaxis-flow-editor__toolbox-section-title').trigger('click');
+        expect(openSections()).toEqual([]);
+        // The +/- itself toggles once (not twice through its title).
+        toggle('operations');
+        expect(openSections()).toEqual(['operations']);
+    });
+
+    it('opening a section collapses the one that was open', () => {
+        createEditor();
+        toggle('file_operations');
+        expect(openSections()).toEqual(['file_operations']);
+        toggle('file_operations');
+        expect(openSections()).toEqual([]);
+        toggle('notification');
+        expect(openSections()).toEqual(['notification']);
+    });
+
+    it('after Expand all several stay open, until the user folds them back down to one', () => {
+        const editor = createEditor();
+        root(editor).find('[data-role="toolbox-expand-all"]').trigger('click');
+        expect(openSections()).toHaveLength(5);
+
+        toggle('triggers');
+        toggle('flow_control');
+        expect(openSections()).toEqual(['operations', 'file_operations', 'notification']);
+        toggle('triggers'); // reopened: still no auto-collapse
+        expect(openSections()).toEqual(['triggers', 'operations', 'file_operations', 'notification']);
+
+        toggle('triggers');
+        toggle('operations');
+        toggle('file_operations');
+        expect(openSections()).toEqual(['notification']);
+        // One left: the accordion is back.
+        toggle('triggers');
+        expect(openSections()).toEqual(['triggers']);
+    });
+
+    it('Collapse all brings the accordion back too', () => {
+        const editor = createEditor();
+        root(editor).find('[data-role="toolbox-expand-all"]').trigger('click');
+        root(editor).find('[data-role="toolbox-collapse-all"]').trigger('click');
+        expect(openSections()).toEqual([]);
+
+        toggle('operations');
+        toggle('notification');
+        expect(openSections()).toEqual(['notification']);
+    });
+
+    it('a new empty tab starts on Triggers, unless several sections are kept open', () => {
+        const editor = createEditor({flow: simpleFlow()});
+        expect(openSections()).toEqual(['operations']);
+
+        root(editor).find('[data-role="tab-add"]').trigger('click');
+        expect(openSections()).toEqual(['triggers']);
+
+        root(editor).find('[data-role="toolbox-expand-all"]').trigger('click');
+        root(editor).find('[data-role="tab"]').first().trigger('click');
+        expect(openSections()).toHaveLength(5);
+    });
+});
+
 describe('OntologyFlowEditorComponent — toolbox expand / collapse all', () => {
     useFlowEditorEnv(FlowEditorComponent);
 

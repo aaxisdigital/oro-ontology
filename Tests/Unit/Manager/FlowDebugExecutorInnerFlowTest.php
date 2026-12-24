@@ -336,7 +336,7 @@ class FlowDebugExecutorInnerFlowTest extends FlowDebugExecutorTestCase
         self::assertSame('entered', $r['response']['transition']);
         self::assertSame(['id' => 'box', 'name' => 'Box', 'type' => 'inner_flow'], $r['response']['step']);
         self::assertSame(
-            ['flowId' => 1, 'flowName' => 'Box', 'depth' => 1, 'canvasDepth' => 0, 'innerId' => 'box'],
+            ['flowId' => 1, 'flowName' => 'Box', 'depth' => 1, 'canvasDepth' => 0, 'innerId' => 'box', 'itemVar' => null, 'iterations' => null],
             $r['response']['frame']
         );
         self::assertSame(['inner-flow-start', 'Main', ['inner' => 'Box']], $this->events[\count($this->events) - 2]);
@@ -352,7 +352,7 @@ class FlowDebugExecutorInnerFlowTest extends FlowDebugExecutorTestCase
         self::assertContains(['inner-flow-finish', 'Main', []], $this->events);
         self::assertNotContains('subflow-finish', $this->eventKinds());
         self::assertSame('call', $r['response']['step']['id']);
-        self::assertSame(['flowId' => 1, 'flowName' => 'Main', 'depth' => 0, 'canvasDepth' => 0, 'innerId' => null], $r['response']['frame']);
+        self::assertSame(['flowId' => 1, 'flowName' => 'Main', 'depth' => 0, 'canvasDepth' => 0, 'innerId' => null, 'itemVar' => null, 'iterations' => null], $r['response']['frame']);
 
         $r = $this->tick($steps, $r['blob']);     // b
         self::assertTrue($r['response']['done']);
@@ -385,6 +385,9 @@ class FlowDebugExecutorInnerFlowTest extends FlowDebugExecutorTestCase
         $r = $this->tick($steps, $r['blob']);     // enter, iteration 0
         self::assertSame(0, $r['response']['iteration']);
         self::assertSame(3, $r['response']['context']['row']);
+        // The editor shows the loop's variable and position inside the running box.
+        self::assertSame('row', $r['response']['frame']['itemVar']);
+        self::assertSame(2, $r['response']['frame']['iterations']);
         $r = $this->tick($steps, $r['blob']);     // acc
         $r = $this->tick($steps, $r['blob']);     // re-enter, iteration 1
         self::assertSame('reentered', $r['response']['transition']);
@@ -392,6 +395,7 @@ class FlowDebugExecutorInnerFlowTest extends FlowDebugExecutorTestCase
         $r = $this->tick($steps, $r['blob']);     // acc
         $r = $this->tick($steps, $r['blob']);     // return
         self::assertSame('returned', $r['response']['transition']);
+        self::assertNull($r['response']['frame']['itemVar']); // back on the caller's frame
         self::assertSame(41, $r['response']['context']['last']);
         self::assertArrayNotHasKey('row', $r['response']['context']);
         self::assertArrayNotHasKey('index', $r['response']['context']);

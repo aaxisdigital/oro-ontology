@@ -481,7 +481,7 @@ class OntologyEntityController extends AbstractOntologyController
 
     /**
      * The entity's stored record payloads, oldest first ({@see EntityPayloadReader} — shared with
-     * the Data Playground page).
+     * the DWL Library page).
      *
      * @return list<array<string, mixed>>
      */
@@ -667,8 +667,6 @@ class OntologyEntityController extends AbstractOntologyController
             // Number of stored records (ontology data for external systems, the OroCommerce table
             // itself for internal systems).
             'recordCount' => $recordCount ?? $this->recordCount($entity),
-            // How many flows reference this entity. Not implemented yet — hard-coded for now.
-            'flowCount' => 0,
         ];
     }
 

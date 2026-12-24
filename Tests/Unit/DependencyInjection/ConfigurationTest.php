@@ -62,7 +62,7 @@ class ConfigurationTest extends TestCase
         yield 'message visible' => ['flow_element_message_queue', true];
         yield 'queue message visible' => ['flow_element_queue_message', true];
         yield 'email visible' => ['flow_element_email', true];
-        yield 'teams visible' => ['flow_element_ms_teams', true];
+        yield 'teams visible' => ['flow_element_power_automate_webhook', true];
     }
 
     public function testEveryFlowStepTypeHasAToolboxVisibilitySetting(): void

@@ -406,11 +406,11 @@ system_configuration:
             options:
                 label: aaxis.ontology.config.flow_elements.email.label
                 required: false
-        aaxis_ontology.flow_element_ms_teams:
+        aaxis_ontology.flow_element_power_automate_webhook:
             data_type: boolean
             type: Oro\Bundle\ConfigBundle\Form\Type\ConfigCheckbox
             options:
-                label: aaxis.ontology.config.flow_elements.ms_teams.label
+                label: aaxis.ontology.config.flow_elements.power_automate_webhook.label
                 required: false
 
     tree:
@@ -492,6 +492,7 @@ system_configuration:
                                             - aaxis_ontology.flow_element_entity_read
                                             - aaxis_ontology.flow_element_entity_write
                                             - aaxis_ontology.flow_element_invoke
+                                            - aaxis_ontology.flow_element_power_automate_webhook
                                             - aaxis_ontology.flow_element_sql_query
                                             - aaxis_ontology.flow_element_queue_message
                                             - aaxis_ontology.flow_element_invoke_php
@@ -503,4 +504,3 @@ system_configuration:
                                             - aaxis_ontology.flow_element_logger
                                             - aaxis_ontology.flow_element_event
                                             - aaxis_ontology.flow_element_email
-                                            - aaxis_ontology.flow_element_ms_teams

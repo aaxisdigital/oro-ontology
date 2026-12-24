@@ -77,7 +77,7 @@ class FlowDebugExecutorBreakpointTest extends FlowDebugExecutorTestCase
         $paused = $this->continueTo(null, ['20' => ['sa']]);
 
         self::assertSame('sa', $paused['response']['breakpoint']['id']);
-        self::assertSame(['flowId' => 20, 'flowName' => 'Enrich', 'depth' => 1, 'canvasDepth' => 1, 'innerId' => null], $paused['response']['frame']);
+        self::assertSame(['flowId' => 20, 'flowName' => 'Enrich', 'depth' => 1, 'canvasDepth' => 1, 'innerId' => null, 'itemVar' => null, 'iterations' => null], $paused['response']['frame']);
         // The subflow canvas shows its entry; the debugged flow's own ids travel apart.
         self::assertSame(['st'], $paused['response']['executedIds']);
         self::assertSame(['t', 'a'], $paused['response']['rootExecutedIds']);

@@ -695,6 +695,13 @@ function debugFrameKey(frame: {flowId?: number | string | null; depth?: number; 
     return frame && depth > 0 && frame.flowId ? String(frame.flowId) : 'root';
 }
 
+/** A running inner flow's loop position (a Foreach Loop's; all null for a Call Subflow's). */
+interface InnerRun {
+    itemVar: string | null;
+    iteration: number | null;
+    iterations: number | null;
+}
+
 /** Fire-and-forget: closes a step-debug walk's run on the server ("debug-stop"). */
 function sendDebugStop(contextKey: string, keepalive = false): void {
     apiFetch(routing.generate('aaxis_ontology_flow_debug_stop'), 'POST', {contextKey}, keepalive).catch(() => undefined);
@@ -727,7 +734,7 @@ const ENDPOINT_RESPONSE_EXAMPLE = '{\n    statusCode: 200,\n    body: payload\n}
  * placeholder types are valid empty and start clean.
  */
 const REQUIRES_CONFIG = new Set([
-    'choice', 'sub_flow', 'foreach', 'logger', 'event', 'ms_teams', 'email', 'invoke_php', 'queue_message',
+    'choice', 'sub_flow', 'foreach', 'logger', 'event', 'power_automate_webhook', 'email', 'invoke_php', 'queue_message',
     'dwl_transform', 'invoke', 'entity_read', 'entity_write', 'sql_query',
     'file_read', 'file_write', 'file_list', 'file_delete', 'file_rename'
 ]);
@@ -780,6 +787,8 @@ interface StepMeta {
     category: string;
     icon: string;
     label: string;
+    /** A type the toolbox no longer offers (e.g. the old `ms_teams`): drawn as a broken tile. */
+    broken?: boolean;
 }
 
 interface PlacedStep extends FlowStep {
@@ -871,6 +880,12 @@ class OntologyFlowEditorComponent extends BaseComponent {
     /** Trigger breakpoints armed on the server: flow id → the arm's token (see syncTriggerArms). */
     private armTokens!: Map<number, string>;
     private armTimer!: number | null;
+    /**
+     * The toolbox sections behave as an ACCORDION (opening one collapses the others) until the
+     * user presses Expand all; then several stay open until Collapse all, or until they collapse
+     * all but one themselves. Window state only — every editor page starts as an accordion.
+     */
+    private toolboxMultiOpen!: boolean;
     private armBusy!: boolean;
     /** A caught run that arrived while a debug session was open: debugged once it closes. */
     private pendingCapture!: {flowId: number; key: string; trigger: string} | null;
@@ -953,6 +968,11 @@ class OntologyFlowEditorComponent extends BaseComponent {
         /** Amber ids per canvas (key: flow id, or 'root' for the debugged flow) — a tab switch
          * re-renders the canvas, so the marks are repainted from here. */
         marksByFlow: Record<string, string[]>;
+        /**
+         * The INNER FLOWS running right now, per canvas (same keys as marksByFlow) → box id → its
+         * loop position: the box is light orange until the run that entered it completes.
+         */
+        innerRuns: Record<string, Record<string, InnerRun>>;
         failedId: string | null;
         /** The debugged flow's tab index — where 'returned' transitions come home to. */
         homeIndex: number;
@@ -1007,6 +1027,7 @@ class OntologyFlowEditorComponent extends BaseComponent {
         this.breakpoints = new Set();
         this.armTokens = new Map();
         this.armTimer = null;
+        this.toolboxMultiOpen = false;
         this.armBusy = false;
         this.pendingCapture = null;
         this.menuEl = null;
@@ -1148,6 +1169,7 @@ class OntologyFlowEditorComponent extends BaseComponent {
         });
         // Warm the settings catalogs in the background so the first panel opens instantly too.
         this.prefetchCatalogs();
+        this.openToolboxStartSection();
 
         // While the finished-debug COUNTDOWN runs, any click outside the debug pane (the design
         // space) dismisses it immediately — the user is back to work, no need to wait it out.
@@ -1186,7 +1208,10 @@ class OntologyFlowEditorComponent extends BaseComponent {
         });
         this.$el.on('click.aaxisFlowEditor', '[data-role="toolbox-expand-all"], [data-role="toolbox-collapse-all"]', (e: any) => {
             e.preventDefault();
-            this.collapseToolboxSections($(e.currentTarget).data('role') === 'toolbox-collapse-all');
+            const collapse = $(e.currentTarget).data('role') === 'toolbox-collapse-all';
+            // Expand all lets several sections stay open; Collapse all brings the accordion back.
+            this.toolboxMultiOpen = !collapse;
+            this.collapseToolboxSections(collapse);
         });
         this.$el.on('click.aaxisFlowEditor', '[data-role="view-source"]', (e: any) => {
             e.preventDefault();
@@ -1235,12 +1260,21 @@ class OntologyFlowEditorComponent extends BaseComponent {
                 this.startGhostDrag(e.originalEvent as PointerEvent, String($(e.currentTarget).data('stepType')));
             }
         });
-        // Toolbox sections expand/collapse via the +/- at the right of their title.
-        this.$el.on('click.aaxisFlowEditor', '[data-role="toolbox-section-toggle"]', (e: any) => {
+        // Toolbox sections expand/collapse with a click anywhere on their title (the label or the
+        // +/- at its right).
+        this.$el.on('click.aaxisFlowEditor', '.aaxis-flow-editor__toolbox-section-title', (e: any) => {
             e.preventDefault();
             e.stopPropagation();
             const $section = $(e.currentTarget).closest('.aaxis-flow-editor__toolbox-section');
-            this.setSectionCollapsed($section, !$section.hasClass('is-collapsed'));
+            const expanding = $section.hasClass('is-collapsed');
+            this.setSectionCollapsed($section, !expanding);
+            if (expanding && !this.toolboxMultiOpen) {
+                // Accordion: the section opened is the only one open.
+                this.toolboxSections().not($section).each((_i: number, other: HTMLElement) => this.setSectionCollapsed($(other), true));
+            } else if (!expanding && this.toolboxMultiOpen && this.toolboxSections().not('.is-collapsed').length <= 1) {
+                // The user folded it back down to one section: the accordion is back.
+                this.toolboxMultiOpen = false;
+            }
             this.clampToolboxIntoView(); // the content height changed
         });
         // Dragging the arrow head of an existing wire re-routes that wire.
@@ -2604,6 +2638,31 @@ class OntologyFlowEditorComponent extends BaseComponent {
             .toggleClass('fa-plus', collapsed);
     }
 
+    /** The toolbox sections the configuration shows (one whose items are all hidden is hidden too). */
+    private toolboxSections(): any {
+        return this.$el.find('.aaxis-flow-editor__toolbox-section').not('[hidden]');
+    }
+
+    /**
+     * Where a canvas starts in the toolbox: only TRIGGERS open while the flow has no trigger (a
+     * new or empty flow needs one first), only OPERATIONS once it has one (editing a flow) — the
+     * first visible section when that one is hidden. Left alone while the user keeps several
+     * sections open (Expand all).
+     */
+    private openToolboxStartSection(): void {
+        if (this.toolboxMultiOpen) {
+            return;
+        }
+        const $sections = this.toolboxSections();
+        const wanted = this.findTrigger() ? 'operations' : 'triggers';
+        let $open = $sections.filter(`[data-section="${wanted}"]`);
+        if (!$open.length) {
+            $open = $sections.first();
+        }
+        $sections.each((_i: number, section: HTMLElement) => this.setSectionCollapsed($(section), section !== $open[0]));
+        this.clampToolboxIntoView();
+    }
+
     /** The toolbox header's expand-all / collapse-all: every section at once. */
     private collapseToolboxSections(collapsed: boolean): void {
         this.$el.find('.aaxis-flow-editor__toolbox-section').each((_i: number, section: HTMLElement) => {
@@ -3216,6 +3275,7 @@ class OntologyFlowEditorComponent extends BaseComponent {
         // or bookmark restores the whole set with this flow on screen.
         this.syncTabsUrl();
         this.syncDirty();
+        this.openToolboxStartSection();
     }
 
     /** Closes a tab (confirming when it holds unsaved changes); the editor always keeps one. */
@@ -3374,6 +3434,7 @@ class OntologyFlowEditorComponent extends BaseComponent {
         if (steps === null) {
             return false;
         }
+        this.registerBrokenTypes(steps);
         const ids = new Set<string>();
         const names = new Set<string>();
         const byId: Record<string, any> = {};
@@ -3472,13 +3533,33 @@ class OntologyFlowEditorComponent extends BaseComponent {
         return this.steps.some(s => s !== except && s.name.toLowerCase() === needle);
     }
 
+    /**
+     * A design may hold steps of a type the toolbox no longer offers (an element that was renamed
+     * or removed, e.g. the old `ms_teams`): rather than refusing the whole design, each such type
+     * gets a BROKEN meta — the tile shows a broken-link icon and the type, is red (it cannot run,
+     * and the server refuses to save the flow until it is removed) and its popup says so.
+     */
+    private registerBrokenTypes(steps: any[]): void {
+        steps.forEach(step => {
+            const type = step && typeof step === 'object' ? step.type : null;
+            if (typeof type === 'string' && type !== '' && !this.stepMeta[type]) {
+                this.stepMeta[type] = {
+                    category: 'operation',
+                    icon: 'fa-chain-broken',
+                    label: __('aaxis.ontology.flow_editor.broken_element_label', {type}),
+                    broken: true
+                };
+            }
+        });
+    }
+
     private buildTile(type: string, name: string): HTMLElement {
         if (type === INNER_FLOW) {
             return this.buildInnerTile(name);
         }
         const meta = this.stepMeta[type];
         const el = document.createElement('div');
-        el.className = 'aaxis-flow-editor__step';
+        el.className = 'aaxis-flow-editor__step' + (meta.broken ? ' is-broken' : '');
         el.dataset.role = 'step';
         el.dataset.stepType = type;
         el.title = `${name} (${meta.label})`;
@@ -3597,6 +3678,9 @@ class OntologyFlowEditorComponent extends BaseComponent {
         if (type === INNER_FLOW) {
             this.layoutInner(step);
         }
+        if (this.stepMeta[type].broken) {
+            this.markStepInvalid(step, true);
+        }
         this.updateReachability();
         this.syncDirty();
 
@@ -3653,6 +3737,7 @@ class OntologyFlowEditorComponent extends BaseComponent {
         // An inner flow opens its runs like a subflow trigger does — no switch either. Nor does an
         // Event step: its log-message IS the event, and it never leaves a step row of its own.
         const logEvent = this.stepMeta[step.type].category === 'trigger' || this.isInner(step) || step.type === 'event'
+            || this.stepMeta[step.type].broken === true
             ? null
             : this.logEventSwitch(step.config || {});
         if (logEvent) {
@@ -3862,8 +3947,8 @@ class OntologyFlowEditorComponent extends BaseComponent {
                 return [this.loggerSection($top, $body, panel, initial, $input)];
             case 'event':
                 return [this.eventSection($top, $body, panel, initial, $input)];
-            case 'ms_teams':
-                return [this.msTeamsSection($top, $body, initial, $input)];
+            case 'power_automate_webhook':
+                return [this.powerAutomateWebhookSection($top, $body, initial, $input)];
             case 'invoke_php':
                 return [this.invokePhpSection($top, $body, panel, initial, $input)];
             case 'queue_message':
@@ -3888,6 +3973,16 @@ class OntologyFlowEditorComponent extends BaseComponent {
     private fallbackSettingsSections(step: PlacedStep, $top: any, $body: any, panel: HTMLElement, initial: Record<string, any>, $input: any): SettingsSection[] | null {
         if (step.type.startsWith('file_')) {
             return [this.fileOpSection(step.type, $top, $body, panel, initial, $input)];
+        }
+        if (this.stepMeta[step.type].broken) {
+            // An element that no longer exists: only its name, and what to do about it.
+            $top.append($('<div/>', {'class': 'aaxis-flow-editor__settings-row'}).append(this.settingsCol('step_name_label', $input)));
+            $body.append($('<p/>', {
+                'class': 'aaxis-flow-editor__settings-error',
+                'data-role': 'broken-element',
+                text: __('aaxis.ontology.flow_editor.broken_element_hint', {type: step.type})
+            }));
+            return [];
         }
         if (this.stepMeta[step.type].category !== 'trigger') {
             return null;
@@ -4573,18 +4668,18 @@ class OntologyFlowEditorComponent extends BaseComponent {
     }
 
     /**
-     * MS Teams notification — Name | Message variable on the first row, the Power Automate
+     * Power Automate Webhook notification — Name | Message variable on the first row, the Power Automate
      * webhook URL (plain text, NOT DWL) below: the step sends the named context variable's value
      * as a Teams Adaptive Card message (stringified when not a string). Only well-formed
      * https:// URLs are accepted (any domain).
      */
-    private msTeamsSection($top: any, $body: any, initial: Record<string, any>, $nameInput: any): SettingsSection {
+    private powerAutomateWebhookSection($top: any, $body: any, initial: Record<string, any>, $nameInput: any): SettingsSection {
         // The context variable whose value becomes the message (stringified when not a string).
         const $message = $('<input/>', {type: 'text', 'class': 'form-control', maxlength: 128, placeholder: 'payload'});
         $message.val(String(initial.message || ''));
         $top.append($('<div/>', {'class': 'aaxis-flow-editor__settings-row'}).append(
             this.settingsCol('step_name_label', $nameInput, 1.4),
-            this.settingsCol('msteams_message_label', $message)
+            this.settingsCol('power_automate_message_label', $message)
         ));
 
         const $webhook = $('<textarea/>', {
@@ -4594,12 +4689,12 @@ class OntologyFlowEditorComponent extends BaseComponent {
         });
         $webhook.val(String(initial.webhook || ''));
         $body.append(
-            this.settingsLabel('msteams_webhook_label'),
+            this.settingsLabel('power_automate_webhook_label'),
             $webhook
         );
         $body.append($('<p/>', {
             'class': 'aaxis-flow-editor__settings-hint',
-            html: __('aaxis.ontology.flow_editor.msteams_hint')
+            html: __('aaxis.ontology.flow_editor.power_automate_hint')
         }));
 
         const httpsOk = (value: string): boolean => {
@@ -4612,13 +4707,13 @@ class OntologyFlowEditorComponent extends BaseComponent {
 
         return {
             ...ruled([
-                ['message', () => (String($message.val() || '').trim() === '' ? __('aaxis.ontology.flow_editor.msteams_message_required') : '')],
+                ['message', () => (String($message.val() || '').trim() === '' ? __('aaxis.ontology.flow_editor.power_automate_message_required') : '')],
                 ['webhook', () => {
                     const webhook = String($webhook.val() || '').trim();
                     if (webhook === '') {
-                        return __('aaxis.ontology.flow_editor.msteams_webhook_required');
+                        return __('aaxis.ontology.flow_editor.power_automate_webhook_required');
                     }
-                    return httpsOk(webhook) ? '' : __('aaxis.ontology.flow_editor.msteams_webhook_invalid');
+                    return httpsOk(webhook) ? '' : __('aaxis.ontology.flow_editor.power_automate_webhook_invalid');
                 }]
             ]),
             fields: {message: $message, webhook: $webhook},
@@ -7385,7 +7480,7 @@ class OntologyFlowEditorComponent extends BaseComponent {
     /** Pastes clipboard text; anything but a flow-elements copy gets an explanatory popup. */
     private pasteText(text: string, at: {x: number; y: number}): void {
         const doc = parseClipboardDoc(text, {
-            known: type => Boolean(this.stepMeta[type]),
+            known: type => Boolean(this.stepMeta[type]) && !this.stepMeta[type].broken,
             trigger: type => this.stepMeta[type]?.category === 'trigger',
             ports: portCount
         });
@@ -8091,7 +8186,7 @@ class OntologyFlowEditorComponent extends BaseComponent {
         this.steps.forEach(s => {
             const problems = byName[s.name];
             s.serverProblems = problems && typeof problems === 'object' && Object.keys(problems).length ? {...problems} : undefined;
-            this.markStepInvalid(s, set.has(s.name) || this.innerRefBroken(s));
+            this.markStepInvalid(s, set.has(s.name) || this.innerRefBroken(s) || this.stepMeta[s.type]?.broken === true);
         });
     }
 
@@ -8130,6 +8225,7 @@ class OntologyFlowEditorComponent extends BaseComponent {
             error: null,
             statusLabel: '',
             marksByFlow: {},
+            innerRuns: {},
             failedId: null,
             homeIndex: this.activeTab,
             next: null,
@@ -8428,9 +8524,10 @@ class OntologyFlowEditorComponent extends BaseComponent {
             session.marksByFlow.root = Array.from(new Set([...(session.marksByFlow.root || []), ...data.rootExecutedIds.map(String)]));
         }
         const paint = (): void => {
-            if (data.transition === 'reentered' && frame.innerId) {
-                // A fresh iteration of an INNER flow: only its box starts white again (the rest of
-                // the canvas is its caller's).
+            if ((data.transition === 'reentered' || data.transition === 'entered') && frame.innerId) {
+                // A fresh iteration of an INNER flow — or a fresh RUN of it (the same inner flow
+                // called a second time): only its box starts white again (the rest of the canvas
+                // is its caller's).
                 const box = this.stepById(String(frame.innerId));
                 const wiped = new Set(box ? [box.id, ...this.innerMembers(box).map(c => c.id)] : []);
                 this.steps.filter(s => wiped.has(s.id))
@@ -8441,8 +8538,13 @@ class OntologyFlowEditorComponent extends BaseComponent {
                 this.clearDebugMarks();
                 session.marksByFlow[frameKey] = [];
             }
-            session.marksByFlow[frameKey] = Array.from(new Set([...(session.marksByFlow[frameKey] || []), ...ids]));
-            this.markExecutedDebugSteps(ids);
+            this.trackInnerRuns(session, frameKey, frame, data, ids);
+            const running = session.innerRuns[frameKey] || {};
+            // A running inner flow's box is NOT done yet: it stays out of the green marks.
+            const done = ids.filter(id => !running[id]);
+            session.marksByFlow[frameKey] = Array.from(new Set([...(session.marksByFlow[frameKey] || []), ...done]));
+            this.markExecutedDebugSteps(done);
+            this.paintInnerRuns(frameKey);
             this.paintDebugNext();
         };
 
@@ -8466,6 +8568,7 @@ class OntologyFlowEditorComponent extends BaseComponent {
                 if (frameKey === 'root' && session.failedId) {
                     this.markFailedDebugStep(session.failedId);
                 }
+                this.paintInnerRuns(frameKey);
             }
             paint();
             if (data.subflowTrails?.length) {
@@ -8481,6 +8584,67 @@ class OntologyFlowEditorComponent extends BaseComponent {
                     });
                 }
             }
+        });
+    }
+
+    /**
+     * Keeps track of the INNER FLOWS a debug walk is inside: the box the current frame runs in is
+     * RUNNING (with its Foreach position) from the tick that enters it until its invoker (Call
+     * Subflow / Foreach Loop) completes — the 'returned' tick, or an invoker stepped over or run
+     * through in one go; then the box is done and turns green. A second call of the same inner
+     * flow starts it over (orange again).
+     */
+    private trackInnerRuns(session: NonNullable<typeof this.debugSession>, frameKey: string, frame: any, data: any, ids: string[]): void {
+        const runs = session.innerRuns[frameKey] ?? (session.innerRuns[frameKey] = {});
+        // Invokers that completed in this tick: their inner flow ran to the end.
+        ids.forEach(id => {
+            const invoker = this.stepById(id);
+            const box = invoker && (invoker.type === 'foreach' || invoker.type === 'sub_flow') ? invoker.config?.inner : null;
+            // …unless the walk is still INSIDE that box (a Continue paused at a breakpoint there).
+            if (box && String(frame.innerId || '') !== String(box)) {
+                delete runs[String(box)];
+                session.marksByFlow[frameKey] = Array.from(new Set([...(session.marksByFlow[frameKey] || []), String(box)]));
+                this.stepById(String(box))?.el.classList.add('is-debug-executed');
+            }
+        });
+        if (frame.innerId && !data.done && data.transition !== 'returned') {
+            runs[String(frame.innerId)] = {
+                itemVar: frame.itemVar ?? null,
+                iteration: data.iteration ?? null,
+                iterations: frame.iterations ?? null
+            };
+        }
+    }
+
+    /**
+     * Paints the canvas's running inner flows: light orange, and — for a Foreach Loop's — the
+     * flow variable and the running index centred inside the box's bottom edge.
+     */
+    private paintInnerRuns(frameKey: string): void {
+        const runs = this.debugSession?.innerRuns[frameKey] || {};
+        this.steps.filter(st => st.type === INNER_FLOW).forEach(box => {
+            const run = runs[box.id];
+            box.el.classList.toggle('is-debug-running', Boolean(run));
+            if (run) {
+                box.el.classList.remove('is-debug-executed');
+            }
+            let label = box.el.querySelector<HTMLElement>('[data-role="inner-progress"]');
+            const text = run && run.itemVar !== null && run.iteration !== null
+                ? __('aaxis.ontology.flow_editor.debug_inner_progress', {
+                    variable: run.itemVar, index: run.iteration, position: run.iteration + 1, count: run.iterations ?? '?'
+                })
+                : '';
+            if (text === '') {
+                label?.remove();
+                return;
+            }
+            if (!label) {
+                label = document.createElement('span');
+                label.className = 'aaxis-flow-editor__inner-progress';
+                label.dataset.role = 'inner-progress';
+                box.el.appendChild(label);
+            }
+            label.textContent = text;
         });
     }
 
@@ -8508,6 +8672,7 @@ class OntologyFlowEditorComponent extends BaseComponent {
             if (this.debugSession === session) {
                 // The re-render dropped the DOM classes — repaint the home canvas's marks.
                 this.markExecutedDebugSteps(session.marksByFlow['root'] || []);
+                this.paintInnerRuns('root');
                 if (session.failedId) {
                     this.markFailedDebugStep(session.failedId);
                 }
@@ -8687,7 +8852,8 @@ class OntologyFlowEditorComponent extends BaseComponent {
 
     /** Clears every executed/next/failed mark (session start and close). */
     private clearDebugMarks(): void {
-        this.steps.forEach(s => s.el.classList.remove('is-debug-executed', 'is-debug-next', 'is-debug-failed'));
+        this.steps.forEach(s => s.el.classList.remove('is-debug-executed', 'is-debug-next', 'is-debug-failed', 'is-debug-running'));
+        this.$el.find('[data-role="inner-progress"]').remove();
     }
 
     private closeDebugSession(): void {

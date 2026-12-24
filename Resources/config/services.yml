@@ -327,7 +327,7 @@ services:
     # Screens playground scripts for environment introspection (dw::Runtime::props).
     Aaxis\Bundle\OntologyBundle\Manager\DwlScriptGuard: ~
 
-    # Data Playground: saved scripts (visibility, validation) — Controller/OntologyDataPlaygroundController.
+    # DWL Library: saved scripts (visibility, validation) — Controller/OntologyDwlLibraryController.
     Aaxis\Bundle\OntologyBundle\Manager\DwlScriptManager:
         arguments:
             - '@doctrine'
