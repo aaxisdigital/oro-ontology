@@ -76,6 +76,74 @@ services:
             - '@Aaxis\Bundle\OntologyBundle\Manager\OntologyFlowEventEmitter'
             - '@Aaxis\Bundle\OntologyBundle\Manager\RestConnectorClient'
             - '@oro_message_queue.client.message_producer'
+            - '@Aaxis\Bundle\OntologyBundle\Manager\FlowQueueMessageSender'
+            - '@Aaxis\Bundle\OntologyBundle\Manager\FlowRunChain'
+            - '@Aaxis\Bundle\OntologyBundle\Manager\FlowEmailSender'
+            - '@Aaxis\Bundle\OntologyBundle\Manager\FlowDebugTrap'
+
+    # Trigger breakpoints: arms kept alive by the open editors; the next real run is caught.
+    Aaxis\Bundle\OntologyBundle\Manager\FlowDebugTrap:
+        arguments:
+            - '@doctrine'
+            - '@aaxis_ontology.cache'
+
+    # The Email step's transport: Oro's mailer, from the email-notification sender.
+    Aaxis\Bundle\OntologyBundle\Manager\FlowEmailSender:
+        arguments:
+            - '@mailer'
+            - '@oro_notification.model.notification_settings'
+
+    # The loop guard of the event triggers: which flows led to what this process does now.
+    Aaxis\Bundle\OntologyBundle\Manager\FlowRunChain: ~
+
+    # The Queue Message step's transport (the topic's own routing, or one named queue).
+    Aaxis\Bundle\OntologyBundle\Manager\FlowQueueMessageSender:
+        arguments:
+            - '@oro_message_queue.client.message_producer'
+            - '@oro_message_queue.client.driver'
+            - '@Aaxis\Bundle\OntologyBundle\Manager\FlowRunChain'
+
+    # The enabled flows an Entity Change / Message Queue trigger serves (cached per process, 10s).
+    Aaxis\Bundle\OntologyBundle\Manager\FlowTriggerWatchList:
+        arguments:
+            - '@doctrine'
+
+    # The flow editor's queue / topic suggestions.
+    Aaxis\Bundle\OntologyBundle\Manager\MessageQueueCatalog:
+        arguments:
+            - '@oro_message_queue.topic.registry'
+            - '@oro_message_queue.client.meta.topic_meta_registry'
+            - '@oro_message_queue.client.meta.destination_meta_registry'
+
+    # Entity Change trigger: queues the listening flows after every flush.
+    Aaxis\Bundle\OntologyBundle\EventListener\EntityChangeTriggerListener:
+        arguments:
+            - '@Aaxis\Bundle\OntologyBundle\Manager\FlowTriggerWatchList'
+            - '@Aaxis\Bundle\OntologyBundle\Manager\OroEntityReader'
+            - '@oro_message_queue.client.message_producer'
+            - '@Aaxis\Bundle\OntologyBundle\Manager\FlowRunChain'
+            - '@doctrine'
+            - '@logger'
+        tags:
+            - { name: doctrine.event_listener, event: onFlush }
+            - { name: doctrine.event_listener, event: postFlush }
+            - { name: doctrine.event_listener, event: onClear }
+
+    # Message Queue trigger: looks at every consumed message (after the processor router, 128).
+    Aaxis\Bundle\OntologyBundle\Async\MessageQueueTriggerExtension:
+        arguments:
+            - '@Aaxis\Bundle\OntologyBundle\Manager\FlowTriggerWatchList'
+            - '@oro_message_queue.client.message_producer'
+            - '@oro_message_queue.client.config'
+        tags:
+            - { name: oro_message_queue.consumption.extension, priority: 100 }
+
+    # Stamps messages sent while flows run with the flow chain (the Message Queue trigger's loop guard).
+    Aaxis\Bundle\OntologyBundle\Async\FlowChainProducerMiddleware:
+        arguments:
+            - '@Aaxis\Bundle\OntologyBundle\Manager\FlowRunChain'
+        tags:
+            - { name: oro_message_queue.middleware }
 
     # Sends ONE request through a rest_api connector (URL, headers, auth, OAuth-token reuse) — the
     # HTTP Request step's transport, shared by the executor (sync) and the async consumer.
@@ -357,6 +425,20 @@ services:
     Aaxis\Bundle\OntologyBundle\Async\OntologyFlowHistoryCompactProcessor:
         arguments:
             - '@Aaxis\Bundle\OntologyBundle\Manager\FlowRunMaintenance'
+            - '@logger'
+        tags:
+            - { name: oro_message_queue.client.message_processor }
+
+    # Message queue: runs of the flows started by Entity Change / Message Queue triggers.
+    Aaxis\Bundle\OntologyBundle\Async\Topic\OntologyFlowTriggerTopic:
+        tags:
+            - { name: oro_message_queue.topic }
+
+    Aaxis\Bundle\OntologyBundle\Async\OntologyFlowTriggerProcessor:
+        arguments:
+            - '@doctrine'
+            - '@Aaxis\Bundle\OntologyBundle\Manager\FlowDebugExecutor'
+            - '@Aaxis\Bundle\OntologyBundle\Manager\FlowRunChain'
             - '@logger'
         tags:
             - { name: oro_message_queue.client.message_processor }

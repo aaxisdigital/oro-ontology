@@ -1041,18 +1041,18 @@ describe('OntologyFlowEditorComponent — Log event switch', () => {
         expect(configOf(editor, 'log')).toEqual({message: 'hi', message_dwl: false});
     });
 
-    it('gives a name-only step a config only while its events are off', async () => {
-        const editor = await open(st('e', 'email', 'mail', 300, 0));
+    it('stores log_event on an Email step only while its events are off', async () => {
+        const editor = await open(st('e', 'email', 'mail', 300, 0, {to: 'a@b.c', subject: 'Hi'}));
 
         logSwitch().find('input').prop('checked', false);
         confirmSettings();
-        expect(configOf(editor, 'mail')).toEqual({log_event: false});
+        expect(configOf(editor, 'mail')).toMatchObject({to: 'a@b.c', subject: 'Hi', log_event: false});
 
         openSettings('mail');
         await flush();
         logSwitch().find('input').prop('checked', true);
         confirmSettings();
-        expect(configOf(editor, 'mail')).toBeNull();
+        expect(configOf(editor, 'mail')).not.toHaveProperty('log_event');
     });
 
     it('is not offered on an Event step, and a stored log_event is dropped on confirm', async () => {

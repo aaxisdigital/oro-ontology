@@ -10,11 +10,13 @@ use Aaxis\Bundle\OntologyBundle\Exception\FlowImportException;
 use Aaxis\Bundle\OntologyBundle\Exception\FlowStepFailure;
 use Aaxis\Bundle\OntologyBundle\Manager\DebugContextPreview;
 use Aaxis\Bundle\OntologyBundle\Manager\FlowDebugExecutor;
+use Aaxis\Bundle\OntologyBundle\Manager\FlowDebugTrap;
 use Aaxis\Bundle\OntologyBundle\Manager\FlowPortability;
 use Aaxis\Bundle\OntologyBundle\Manager\FlowDesign;
 use Aaxis\Bundle\OntologyBundle\Manager\FlowHistoryArchiver;
 use Aaxis\Bundle\OntologyBundle\Manager\FlowStepValidator;
 use Aaxis\Bundle\OntologyBundle\Manager\OntologyFlowEventEmitter;
+use Aaxis\Bundle\OntologyBundle\Manager\MessageQueueCatalog;
 use Aaxis\Bundle\OntologyBundle\Manager\PhpMethodInvoker;
 use Doctrine\Persistence\ManagerRegistry;
 use Oro\Bundle\ConfigBundle\Config\ConfigManager;
@@ -46,6 +48,7 @@ class OntologyFlowController extends AbstractOntologyController
     private const string SESSION_EXPIRED = 'The debug session expired — restart the debug.';
     private const string SESSION_TIMED_OUT = 'The debug session was terminated by timeout — restart the debug.';
     private const string SESSION_STOPPED = 'The debug session was stopped — restart the debug.';
+    private const string CAPTURE_GONE = 'The caught run is no longer available (it waits an hour): start the debug again.';
 
     /** A flow document is small; anything larger is not one. */
     private const int MAX_IMPORT_BYTES = 2 * 1024 * 1024;
@@ -106,6 +109,17 @@ class OntologyFlowController extends AbstractOntologyController
         return new JsonResponse([
             'records' => array_map($this->serialize(...), $flows),
         ]);
+    }
+
+    /**
+     * The Message Queue trigger's and the Queue Message step's suggestions: the application's queues and
+     * the topics Oro knows ({@see MessageQueueCatalog}).
+     */
+    #[Route(path: '/flows/api/mq-catalog', name: 'aaxis_ontology_flow_mq_catalog', options: ['expose' => true], methods: ['GET'])]
+    #[AclAncestor('aaxis_ontology_flow_view')]
+    public function mqCatalogAction(): JsonResponse
+    {
+        return new JsonResponse($this->container->get(MessageQueueCatalog::class)->catalog());
     }
 
     /** The "Invoke PHP" step's class type-ahead: every app-namespace service class. */
@@ -553,6 +567,53 @@ class OntologyFlowController extends AbstractOntologyController
     }
 
     /**
+     * TRIGGER BREAKPOINT heartbeat: the editor arms the flow — or keeps it armed — while its
+     * trigger carries a Debug Breakpoint ({@see FlowDebugTrap}). Body `{token?}`. Answers
+     * `{armed: true, token}`, or — once a real run was caught under that token —
+     * `{captured: {key, trigger, capturedAt}}`: the editor then debugs it (Debug with input
+     * `{captureKey: key}`) and stops arming.
+     */
+    #[Route(path: '/flows/api/{id}/debug-arm', name: 'aaxis_ontology_flow_debug_arm', requirements: ['id' => '\d+'], options: ['expose' => true], methods: ['POST'])]
+    #[AclAncestor('aaxis_ontology_flow_update')]
+    #[CsrfProtection]
+    public function debugArmAction(int $id, Request $request): JsonResponse
+    {
+        $flow = $this->container->get(ManagerRegistry::class)->getRepository(OntologyFlow::class)->find($id);
+        if (!$flow instanceof OntologyFlow) {
+            return new JsonResponse(['success' => false, 'message' => 'The flow no longer exists.'], 404);
+        }
+        $payload = json_decode($request->getContent(), true);
+        $token = \is_array($payload) && \is_string($payload['token'] ?? null) ? $payload['token'] : null;
+        $trap = $this->container->get(FlowDebugTrap::class);
+        $captured = $token !== null ? $trap->capture($token) : null;
+        if ($captured !== null && $captured['flowId'] === $id) {
+            return new JsonResponse(['success' => true, 'captured' => [
+                'key' => $token,
+                'trigger' => $captured['trigger'],
+                'capturedAt' => $captured['capturedAt'],
+            ]]);
+        }
+        $user = $this->getUser();
+        $userId = \is_object($user) && method_exists($user, 'getId') ? $user->getId() : null;
+
+        return new JsonResponse(['success' => true, 'armed' => true, 'token' => $trap->arm($id, $token, \is_int($userId) ? $userId : null)]);
+    }
+
+    /** The trigger breakpoint is gone (removed, the editor closed): real runs run normally again. */
+    #[Route(path: '/flows/api/{id}/debug-disarm', name: 'aaxis_ontology_flow_debug_disarm', requirements: ['id' => '\d+'], options: ['expose' => true], methods: ['POST'])]
+    #[AclAncestor('aaxis_ontology_flow_update')]
+    #[CsrfProtection]
+    public function debugDisarmAction(int $id, Request $request): JsonResponse
+    {
+        $payload = json_decode($request->getContent(), true);
+        if (\is_array($payload) && \is_string($payload['token'] ?? null)) {
+            $this->container->get(FlowDebugTrap::class)->disarm($id, $payload['token']);
+        }
+
+        return new JsonResponse(['success' => true]);
+    }
+
+    /**
      * Closes a session's run with a flow-exception `<reason>` event on the debugged (root) flow
      * and marks the stored walk terminated, so later calls are refused without a second event.
      *
@@ -688,6 +749,12 @@ class OntologyFlowController extends AbstractOntologyController
         $steps = $this->debugSteps($payload['steps'] ?? null);
         $links = $steps === null ? null : $this->debugLinks($payload['links'] ?? null, $steps);
         $input = \is_array($payload['input'] ?? null) && !array_is_list($payload['input']) ? $payload['input'] : [];
+        // A run a trigger breakpoint caught: the debug starts from ITS input, kept server-side.
+        $captureKey = \is_string($input['captureKey'] ?? null) ? $input['captureKey'] : null;
+        $capture = $captureKey !== null ? $this->container->get(FlowDebugTrap::class)->capture($captureKey) : null;
+        if ($capture !== null) {
+            $input = $capture['input'];
+        }
 
         // Writers stamp their upserts with the flow being debugged; a never-saved flow has no id
         // yet (flowId null) and the executor falls back to the built-in Manual flow.
@@ -700,6 +767,7 @@ class OntologyFlowController extends AbstractOntologyController
             $steps === null => [400, 'Invalid debug steps.'],
             $links === null => [400, 'Invalid debug links.'],
             $flowId !== null && $flow === null => [422, 'The flow being debugged no longer exists.'],
+            $captureKey !== null && ($capture === null || $capture['flowId'] !== $flowId) => [422, self::CAPTURE_GONE],
             default => null,
         };
 
@@ -992,6 +1060,8 @@ class OntologyFlowController extends AbstractOntologyController
             FlowHistoryArchiver::class,
             OntologyFlowEventEmitter::class,
             PhpMethodInvoker::class,
+            MessageQueueCatalog::class,
+            FlowDebugTrap::class,
             DwlTransformer::class,
             CacheItemPoolInterface::class,
         ]);

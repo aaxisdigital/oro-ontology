@@ -41,7 +41,7 @@ describe('OntologyFlowEditorComponent — the step settings popup', () => {
         expect(document.activeElement).toBe(nameInput()[0]);
         // Right of the tile (canvas 100 + 300 + 80 + 12), top aligned with it.
         expect([$panel[0].style.left, $panel[0].style.top]).toEqual(['492px', '250px']);
-        expect($panel.find('.aaxis-flow-editor__settings-top').prop('hidden')).toBe(true);
+        expect($panel.find('.aaxis-flow-editor__settings-top').prop('hidden')).toBe(false);
     });
 
     it('flips to the tile\'s left when the right side would overflow the window', () => {
@@ -63,7 +63,7 @@ describe('OntologyFlowEditorComponent — the step settings popup', () => {
         expect($('.aaxis-flow-editor__settings-backdrop')).toHaveLength(0);
         expect(tileNames()).toEqual(['tick', 'alert']);
         expect(tile('alert').title).toBe('alert (Email)');
-        expect(configOf(editor, 'alert')).toBeNull();
+        expect(configOf(editor, 'alert')).toMatchObject({to: '', subject: ''});
         expect(root(editor).find('[data-role="save"]').prop('disabled')).toBe(false);
     });
 
@@ -330,7 +330,7 @@ describe('OntologyFlowEditorComponent — trigger settings', () => {
         expect(tile('hook').classList.contains('is-config-invalid')).toBe(true);
     });
 
-    it('configures the entity-change trigger\'s system and entity (entities follow the system)', async () => {
+    it('configures the entity-change trigger: an internal system\'s entity, the operations and the variable', async () => {
         const editor = createEditor({flow: flowRecord(1, 'F', [st('t', 'entity_change', 'changed', 0, 0, {enabled: true})])});
         await flush();
         openSettings('changed');
@@ -338,15 +338,62 @@ describe('OntologyFlowEditorComponent — trigger settings', () => {
 
         const $system = field('config_system_label');
         const $entity = field('config_entity_label');
-        expect($system.find('option').map((_i: number, o: HTMLOptionElement) => o.value).get()).toEqual(['', 'crm', 'erp']);
+        // Only INTERNAL systems: their records are the Oro entities a change is seen on.
+        expect($system.find('option').map((_i: number, o: HTMLOptionElement) => o.value).get()).toEqual(['', 'crm']);
         expect($entity.find('option').map((_i: number, o: HTMLOptionElement) => o.value).get()).toEqual(['']);
         $system.val('crm').trigger('change');
         expect($entity.find('option').map((_i: number, o: HTMLOptionElement) => o.text).get())
             .toEqual([KEY('choose_placeholder'), 'Customer', 'order']);
         $entity.val('order');
+        // All three operations start on, the variable is payload.
+        expect($('[data-operation] input').map((_i: number, el: HTMLInputElement) => el.checked).get()).toEqual([true, true, true]);
+        expect($('[data-role="trigger-variable"]').val()).toBe('payload');
         confirmSettings();
 
-        expect(configOf(editor, 'changed')).toEqual({enabled: true, system: 'crm', entity: 'order'});
+        expect(configOf(editor, 'changed')).toEqual({
+            enabled: true, system: 'crm', entity: 'order', operations: ['create', 'update', 'delete'], destination: 'payload'
+        });
+        expect(tile('changed').classList.contains('is-config-invalid')).toBe(false);
+    });
+
+    it('keeps the entity-change trigger\'s operations and variable, and refuses none / a bad variable', async () => {
+        const editor = createEditor({flow: flowRecord(1, 'F', [st('t', 'entity_change', 'changed', 0, 0,
+            {enabled: true, system: 'crm', entity: 'customer', operations: ['update'], destination: 'change'})])});
+        await flush();
+        openSettings('changed');
+        await flush();
+        expect($('[data-operation] input').map((_i: number, el: HTMLInputElement) => el.checked).get()).toEqual([false, true, false]);
+        expect($('[data-role="trigger-variable"]').val()).toBe('change');
+
+        $('[data-operation="delete"] input').prop('checked', true);
+        confirmSettings();
+        expect(configOf(editor, 'changed')).toMatchObject({operations: ['update', 'delete'], destination: 'change'});
+        expect(tile('changed').classList.contains('is-config-invalid')).toBe(false);
+
+        openSettings('changed');
+        await flush();
+        $('[data-operation] input').prop('checked', false);
+        confirmSettings();
+        expect(tile('changed').classList.contains('is-config-invalid')).toBe(true);
+
+        openSettings('changed');
+        await flush();
+        $('[data-operation="create"] input').prop('checked', true);
+        $('[data-role="trigger-variable"]').val('flowUuid');
+        confirmSettings();
+        expect(tile('changed').classList.contains('is-config-invalid')).toBe(true);
+
+        openSettings('changed');
+        await flush();
+        $('[data-role="trigger-variable"]').val('2bad');
+        confirmSettings();
+        expect(tile('changed').classList.contains('is-config-invalid')).toBe(true);
+
+        openSettings('changed');
+        await flush();
+        $('[data-role="trigger-variable"]').val('');
+        confirmSettings();
+        expect(configOf(editor, 'changed').destination).toBe('payload');
         expect(tile('changed').classList.contains('is-config-invalid')).toBe(false);
     });
 
@@ -356,12 +403,49 @@ describe('OntologyFlowEditorComponent — trigger settings', () => {
         await flush();
         expect(field('config_entity_label').val()).toBe('customer');
 
-        field('config_system_label').val('erp').trigger('change');
+        field('config_system_label').val('').trigger('change');
         confirmSettings();
 
         expect(tile('changed').classList.contains('is-config-invalid')).toBe(true);
     });
 
+    it('configures the message trigger: any queue or one, the topic (suggested) and the variable', async () => {
+        const editor = createEditor({flow: flowRecord(1, 'F', [st('t', 'message_queue', 'inbox', 0, 0, {enabled: true})])});
+        await flush();
+        openSettings('inbox');
+        await flush();
+
+        const $queue = $('[data-role="mq-queue"]');
+        expect($queue.find('option').map((_i: number, o: HTMLOptionElement) => o.value).get()).toEqual(['', 'default', 'index']);
+        expect($queue.find('option').first().text()).toBe(KEY('message_queue_any'));
+        expect($queue.find('option').eq(1).text()).toBe('default (oro.default)');
+        const $topic = $('[data-role="mq-topic"]');
+        expect($(`#${$topic.attr('list')} option`).map((_i: number, o: HTMLOptionElement) => o.value).get())
+            .toEqual(['oro.email.send', 'shop.order_created']);
+
+        confirmSettings();
+        expect(tile('inbox').classList.contains('is-config-invalid')).toBe(true); // no topic
+
+        openSettings('inbox');
+        await flush();
+        $('[data-role="mq-topic"]').val(' shop.order_created ');
+        $('[data-role="mq-queue"]').val('index');
+        $('[data-role="trigger-variable"]').val('order');
+        confirmSettings();
+
+        expect(configOf(editor, 'inbox')).toEqual({enabled: true, queue: 'index', topic: 'shop.order_created', destination: 'order'});
+        expect(tile('inbox').classList.contains('is-config-invalid')).toBe(false);
+    });
+
+    it('keeps a message trigger\'s queue the catalog does not list', async () => {
+        createEditor({flow: flowRecord(1, 'F', [st('t', 'message_queue', 'inbox', 0, 0, {enabled: true, queue: 'outside', topic: 'x'})])});
+        await flush();
+        openSettings('inbox');
+        await flush();
+
+        expect($('[data-role="mq-queue"]').val()).toBe('outside');
+        expect($('[data-role="mq-queue"] option').map((_i: number, o: HTMLOptionElement) => o.value).get()).toEqual(['', 'outside', 'default', 'index']);
+    });
     it('configures a subflow entry: just Enabled and the name', () => {
         const editor = createEditor({flow: flowRecord(1, 'F', [st('t', 'subflow', 'entry', 0, 0, {enabled: false})], [], {type: 'subflow'})});
         openSettings('entry');
@@ -445,6 +529,65 @@ describe('OntologyFlowEditorComponent — simple step settings', () => {
         confirmSettings();
 
         expect(tile('shape').classList.contains('is-config-invalid')).toBe(true);
+    });
+
+    it('configures a Queue Message step: queue (routed by default), topic and the DWL payload', async () => {
+        const editor = editorWith(st('m', 'queue_message', 'notify', 300, 0));
+        await flush();
+        openSettings('notify');
+        await flush();
+
+        expect($('[data-role="mq-queue"]').val()).toBe('');
+        expect($('[data-role="mq-queue"] option').first().text()).toBe(KEY('queue_message_queue_routed'));
+        expect(dwlTextarea('queue_message_payload_label').length).toBe(1);
+        confirmSettings();
+        expect(tile('notify').classList.contains('is-config-invalid')).toBe(true); // no topic, no payload
+
+        openSettings('notify');
+        await flush();
+        $('[data-role="mq-topic"]').val('shop.order_created');
+        dwlTextarea('queue_message_payload_label').val('  {id: payload.id}  ');
+        confirmSettings();
+        expect(configOf(editor, 'notify')).toEqual({queue: '', topic: 'shop.order_created', payload: '{id: payload.id}'});
+        expect(tile('notify').classList.contains('is-config-invalid')).toBe(false);
+
+        openSettings('notify');
+        await flush();
+        expect($('[data-role="mq-topic"]').val()).toBe('shop.order_created');
+        $('[data-role="mq-queue"]').val('default');
+        confirmSettings();
+        expect(configOf(editor, 'notify').queue).toBe('default');
+    });
+
+    it('configures an Email step: To, Cc, Bcc, Subject and Body, each text or DWL', () => {
+        const editor = editorWith(st('m', 'email', 'mail', 300, 0));
+        openSettings('mail');
+
+        confirmSettings();
+        expect(tile('mail').classList.contains('is-config-invalid')).toBe(true); // no recipient, no subject
+
+        openSettings('mail');
+        $('[data-role="email-to"]').val(' ana@example.com, bruno@example.com ');
+        $('[data-role="email-cc"]').val('payload.owner.email');
+        $('[data-role="email-cc"]').closest('.aaxis-dwl-input').find('input[type="checkbox"]').prop('checked', true).trigger('change');
+        $('[data-role="email-subject"]').val('Order shipped');
+        dwlTextarea('email_body_label').val('<p>Hi</p>');
+        confirmSettings();
+
+        expect(configOf(editor, 'mail')).toEqual({
+            to: 'ana@example.com, bruno@example.com', to_dwl: false,
+            cc: 'payload.owner.email', cc_dwl: true,
+            bcc: '', bcc_dwl: false,
+            subject: 'Order shipped', subject_dwl: false,
+            body: '<p>Hi</p>', body_dwl: false
+        });
+        expect(tile('mail').classList.contains('is-config-invalid')).toBe(false);
+
+        // Reopened, every field shows what was stored.
+        openSettings('mail');
+        expect($('[data-role="email-cc"]').val()).toBe('payload.owner.email');
+        expect($('[data-role="email-cc"]').closest('.aaxis-dwl-input').find('input[type="checkbox"]').prop('checked')).toBe(true);
+        expect(dwlTextarea('email_body_label').val()).toBe('<p>Hi</p>');
     });
 
     it('configures a logger message as text or as DWL', () => {

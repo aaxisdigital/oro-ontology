@@ -10,6 +10,7 @@ use Aaxis\Bundle\OntologyBundle\Entity\OntologyFlow;
 use Aaxis\Bundle\OntologyBundle\Exception\FlowImportException;
 use Aaxis\Bundle\OntologyBundle\Exception\FlowStepFailure;
 use Aaxis\Bundle\OntologyBundle\Manager\FlowDebugExecutor;
+use Aaxis\Bundle\OntologyBundle\Manager\FlowDebugTrap;
 use Aaxis\Bundle\OntologyBundle\Manager\FlowHistoryArchiver;
 use Aaxis\Bundle\OntologyBundle\Manager\FlowPortability;
 use Aaxis\Bundle\OntologyBundle\Manager\FlowStepValidator;
@@ -40,6 +41,7 @@ class OntologyFlowControllerTest extends TestCase
     private OntologyFlowEventEmitter&MockObject $events;
     private PhpMethodInvoker&MockObject $invoker;
     private DwlTransformer&MockObject $dwl;
+    private FlowDebugTrap&MockObject $trap;
     private ArrayAdapter $cache;
     private OntologyFlowController $controller;
 
@@ -62,6 +64,7 @@ class OntologyFlowControllerTest extends TestCase
         $this->events = $this->createMock(OntologyFlowEventEmitter::class);
         $this->invoker = $this->createMock(PhpMethodInvoker::class);
         $this->dwl = $this->createMock(DwlTransformer::class);
+        $this->trap = $this->createMock(FlowDebugTrap::class);
         $this->cache = new ArrayAdapter();
         $config = $this->createMock(ConfigManager::class);
         $config->method('get')->willReturnCallback(fn (string $key) => $this->config[$key] ?? null);
@@ -74,6 +77,7 @@ class OntologyFlowControllerTest extends TestCase
             OntologyFlowEventEmitter::class => $this->events,
             PhpMethodInvoker::class => $this->invoker,
             DwlTransformer::class => $this->dwl,
+            FlowDebugTrap::class => $this->trap,
             ConfigManager::class => $config,
             CacheItemPoolInterface::class => $this->cache,
         ] as $id => $service) {
@@ -991,6 +995,71 @@ class OntologyFlowControllerTest extends TestCase
 
         $this->events->expects(self::never())->method('emitRaw');
         self::assertSame(['success' => true, 'stopped' => false], self::decode($this->controller->debugStopAction(self::post(['contextKey' => self::UUID]))));
+    }
+
+    // --- trigger breakpoints ---------------------------------------------------------------------
+
+    public function testArmingAFlowAnswersItsToken(): void
+    {
+        $this->kit->orm->repository(OntologyFlow::class)->method('find')->with(5)->willReturn(self::flow(5, 'F'));
+        $this->kit->user = $this->user('Jane', 'Doe', 'jane@example.com');
+        $this->trap->method('capture')->willReturn(null);
+        $this->trap->expects(self::once())->method('arm')->with(5, 'tok', self::anything())->willReturn('tok');
+
+        self::assertSame(['success' => true, 'armed' => true, 'token' => 'tok'], self::decode($this->controller->debugArmAction(5, self::post(['token' => 'tok']))));
+    }
+
+    public function testAHeartbeatAfterACaughtRunAnswersTheCapture(): void
+    {
+        $this->kit->orm->repository(OntologyFlow::class)->method('find')->willReturn(self::flow(5, 'F'));
+        $this->trap->method('capture')->with('tok')->willReturn(['flowId' => 5, 'trigger' => 'schedule', 'input' => [], 'capturedAt' => 'T']);
+        $this->trap->expects(self::never())->method('arm');
+
+        self::assertSame(
+            ['success' => true, 'captured' => ['key' => 'tok', 'trigger' => 'schedule', 'capturedAt' => 'T']],
+            self::decode($this->controller->debugArmAction(5, self::post(['token' => 'tok'])))
+        );
+    }
+
+    public function testArmingAFlowThatIsGoneIs404(): void
+    {
+        $this->kit->orm->repository(OntologyFlow::class)->method('find')->willReturn(null);
+
+        self::assertSame(404, $this->controller->debugArmAction(5, self::post([]))->getStatusCode());
+    }
+
+    public function testDisarmingDropsTheArm(): void
+    {
+        $this->trap->expects(self::once())->method('disarm')->with(5, 'tok');
+
+        self::assertSame(['success' => true], self::decode($this->controller->debugDisarmAction(5, self::post(['token' => 'tok']))));
+    }
+
+    public function testADebugOfACaughtRunStartsFromItsInput(): void
+    {
+        $flow = self::flow(5, 'F');
+        $this->kit->orm->repository(OntologyFlow::class)->method('find')->with(5)->willReturn($flow);
+        $this->trap->method('capture')->with('tok')->willReturn(['flowId' => 5, 'trigger' => 'endpoint', 'input' => ['body' => ['id' => 9]], 'capturedAt' => 'T']);
+        $this->executor->expects(self::once())->method('execute')
+            ->with(self::anything(), self::anything(), ['body' => ['id' => 9]], $flow)
+            ->willReturn(['flowUuid' => self::UUID]);
+        $this->executor->method('lastExecutedIds')->willReturn([]);
+
+        $response = $this->controller->debugAction(self::post(self::debugPayload(['flowId' => 5, 'input' => ['captureKey' => 'tok']])));
+
+        self::assertSame(200, $response->getStatusCode());
+    }
+
+    public function testADebugOfACaughtRunThatIsGoneIsRefused(): void
+    {
+        $this->kit->orm->repository(OntologyFlow::class)->method('find')->willReturn(self::flow(5, 'F'));
+        $this->trap->method('capture')->willReturn(null);
+        $this->executor->expects(self::never())->method('execute');
+
+        $response = $this->controller->debugAction(self::post(self::debugPayload(['flowId' => 5, 'input' => ['captureKey' => 'tok']])));
+
+        self::assertSame(422, $response->getStatusCode());
+        self::assertStringContainsString('no longer available', self::decode($response)['message']);
     }
 
     public function testStoppingAnOpenWalkClosesItsRunWithADebugStopEvent(): void

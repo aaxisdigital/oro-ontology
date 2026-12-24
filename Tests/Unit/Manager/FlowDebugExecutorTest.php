@@ -251,9 +251,9 @@ class FlowDebugExecutorTest extends FlowDebugExecutorTestCase
         $this->runStep('choice', ['expression' => '1 / 0']);
     }
 
-    public function testPlaceholderStepsAreNoOps(): void
+    public function testATriggerAlongTheWalkIsANoOp(): void
     {
-        self::assertSame(['flowUuid' => 'run-uuid', 'payload' => []], $this->runStep('email', null));
+        self::assertSame(['flowUuid' => 'run-uuid', 'payload' => []], $this->runStep('subflow', null));
     }
 
     public function testExecutableStepsNeedAConfig(): void

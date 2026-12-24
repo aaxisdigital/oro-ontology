@@ -24,7 +24,7 @@ class AaxisOntologyBundleInstaller implements Installation
     #[\Override]
     public function getMigrationVersion(): string
     {
-        return 'v1_24';
+        return 'v1_25';
     }
 
     #[\Override]
@@ -43,6 +43,8 @@ class AaxisOntologyBundleInstaller implements Installation
         $this->addForeignKeys($schema);
         // After the entity table: the playground scripts reference it (and oro_user).
         DwlScriptTable::create($schema);
+        // After the flow table: a live trigger breakpoint references its flow.
+        FlowDebugArmTable::create($schema);
 
         // The Data View's case-insensitive Unique Id index: an expression, raw SQL only.
         $queries->addPostQuery(DataTableIndexes::UNIQUE_ID_LOWER_SQL);

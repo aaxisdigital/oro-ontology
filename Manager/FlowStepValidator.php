@@ -44,6 +44,14 @@ class FlowStepValidator
         ['choice', 'expression', null],
         // Invoke PHP: the parameters object is ALWAYS a DWL expression.
         ['invoke_php', 'params', null],
+        // Queue Message: the payload is ALWAYS a DWL expression.
+        ['queue_message', 'payload', null],
+        // Email: every field is DWL while its toggle is on.
+        ['email', 'to', 'to_dwl'],
+        ['email', 'cc', 'cc_dwl'],
+        ['email', 'bcc', 'bcc_dwl'],
+        ['email', 'subject', 'subject_dwl'],
+        ['email', 'body', 'body_dwl'],
         // Endpoint trigger: the optional response binding is ALWAYS a DWL expression.
         ['endpoint', 'response', null],
         // Event / Logger: DWL only while their toggle is on (plain text otherwise).

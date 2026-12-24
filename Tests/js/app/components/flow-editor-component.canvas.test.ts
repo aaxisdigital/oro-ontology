@@ -70,11 +70,16 @@ describe('OntologyFlowEditorComponent — dropping steps from the toolbox', () =
         dropFromToolbox('cron', 100, 100);
         expect(root(editor).find('[data-role="debug"]').prop('disabled')).toBe(false);
 
-        dropFromToolbox('email', 300, 300);
+        dropFromToolbox('inner_flow', 300, 300);
         dropFromToolbox('dwl_transform', 500, 300);
+        dropFromToolbox('email', 300, 600);
+        dropFromToolbox('queue_message', 500, 600);
 
-        expect(tile('email-1').classList.contains('is-config-invalid')).toBe(false);
+        // An empty inner flow can run; the others need their fields first.
+        expect(tile('inner_flow-1').classList.contains('is-config-invalid')).toBe(false);
         expect(tile('dwl_transform-1').classList.contains('is-config-invalid')).toBe(true);
+        expect(tile('email-1').classList.contains('is-config-invalid')).toBe(true);
+        expect(tile('queue_message-1').classList.contains('is-config-invalid')).toBe(true);
         expect(root(editor).find('[data-role="debug"]').prop('disabled')).toBe(true);
     });
 
@@ -386,7 +391,8 @@ describe('OntologyFlowEditorComponent — context menus', () => {
         const editor = createEditor({flow: simpleFlow()});
 
         contextMenu(tile('nightly'));
-        expect(menuLabels()).toEqual([MENU('menu_remove'), MENU('menu_copy'), MENU('menu_flow_out')]);
+        // A saved flow's trigger takes a Debug Breakpoint (it catches the next real run).
+        expect(menuLabels()).toEqual([MENU('menu_remove'), MENU('menu_copy'), MENU('menu_breakpoint'), MENU('menu_flow_out')]);
         expect(submenu(MENU('menu_flow_out')).every(c => !c.disabled)).toBe(true);
         clickSubmenu(MENU('menu_flow_out'), MENU('side_north'));
         expect(placedOf(editor)[0].outSides).toEqual(['north']);

@@ -112,23 +112,32 @@ describe('OntologyFlowEditorComponent — debug breakpoints', () => {
         expect(stored()).toEqual({});
     });
 
-    it('is not offered on triggers or inner-flow boxes', async () => {
+    it('is not offered on inner-flow boxes, nor on the trigger of a flow never saved', async () => {
         createEditor({flow: flow(7, [st('b1', 'inner_flow', 'box', 0, 300, null)])});
         await flush();
 
-        contextMenu(tile('nightly'));
-        expect(menuLabels()).not.toContain(KEY('menu_breakpoint'));
         contextMenu(tile('box'));
+        expect(menuLabels()).not.toContain(KEY('menu_breakpoint'));
+        contextMenu(tile('nightly'));
+        expect(menuLabels()).toContain(KEY('menu_breakpoint'));
+    });
+
+    it('is not offered on the trigger of an unsaved flow (there is no real run to catch)', async () => {
+        const editor = createEditor({flow: null});
+        await flush();
+        editor.restoreFromDesign(flow().design);
+
+        contextMenu(tile('nightly'));
         expect(menuLabels()).not.toContain(KEY('menu_breakpoint'));
     });
 
     it('restores the stored breakpoints, drops stale ones and forgets a removed step\'s', async () => {
-        window.localStorage.setItem(STORE, JSON.stringify({7: ['d1', 'gone', 't1'], 9: ['x']}));
-        createEditor({flow: flow()});
+        window.localStorage.setItem(STORE, JSON.stringify({7: ['d1', 'gone', 'b9'], 9: ['x']}));
+        createEditor({flow: flow(7, [st('b9', 'inner_flow', 'box', 0, 300, null)])});
         await flush();
 
         expect(tile('shape').classList.contains('has-breakpoint')).toBe(true);
-        expect(tile('nightly').classList.contains('has-breakpoint')).toBe(false);
+        expect(tile('box').classList.contains('has-breakpoint')).toBe(false);
         contextMenu(tile('shape'));
         clickMenu(KEY('menu_remove'));
         expect(stored()).toEqual({9: ['x']});
@@ -259,6 +268,98 @@ describe('OntologyFlowEditorComponent — debug breakpoints', () => {
         expect($('[data-role="tab"]')).toHaveLength(2);
         expect(tile('work').classList.contains('is-debug-next')).toBe(true);
         expect(editor.debugSession.marksByFlow.root).toEqual(['t1', 'd1']);
+    });
+});
+
+describe('OntologyFlowEditorComponent — a trigger breakpoint debugs the next real run', () => {
+    useFlowEditorEnv(FlowEditorComponent);
+
+    const armed = (token = 'a'.repeat(32)): any => ({body: {success: true, armed: true, token}});
+    const caught = (key = 'a'.repeat(32)): any => ({body: {success: true, captured: {key, trigger: 'schedule', capturedAt: '2026-12-24T10:00:00+00:00'}}});
+    const stored = (): any => JSON.parse(window.localStorage.getItem(STORE) || '{}');
+
+    async function armedEditor(routes: Record<string, any>): Promise<{editor: any; spy: any}> {
+        vi.useFakeTimers();
+        const spy = mockFetch(routes);
+        const editor = createEditor({flow: simpleFlow()});
+        await vi.advanceTimersByTimeAsync(0);
+        contextMenu(tile('nightly'));
+        clickMenu(KEY('menu_breakpoint'));
+        await vi.advanceTimersByTimeAsync(0);
+        return {editor, spy};
+    }
+
+    it('arms the flow and keeps the arm alive with its token while the breakpoint is there', async () => {
+        const {spy} = await armedEditor({aaxis_ontology_flow_debug_arm: armed(), aaxis_ontology_flow_debug_disarm: {body: {success: true}}});
+
+        expect(tile('nightly').classList.contains('has-breakpoint')).toBe(true);
+        expect(sentTo(spy, 'aaxis_ontology_flow_debug_arm')).toEqual([{token: null}]);
+        await vi.advanceTimersByTimeAsync(4000);
+        expect(sentTo(spy, 'aaxis_ontology_flow_debug_arm')).toEqual([{token: null}, {token: 'a'.repeat(32)}]);
+        expect(spy.mock.calls.find((c: any[]) => String(c[0]).startsWith('/aaxis_ontology_flow_debug_arm'))[0]).toContain('id=7');
+
+        // Removing the breakpoint disarms at once and stops the heartbeat.
+        contextMenu(tile('nightly'));
+        clickMenu(KEY('menu_breakpoint'));
+        await vi.advanceTimersByTimeAsync(0);
+        expect(sentTo(spy, 'aaxis_ontology_flow_debug_disarm')).toEqual([{token: 'a'.repeat(32)}]);
+        await vi.advanceTimersByTimeAsync(12000);
+        expect(sentTo(spy, 'aaxis_ontology_flow_debug_arm')).toHaveLength(2);
+    });
+
+    it('debugs the caught run once: the breakpoint goes and Debug starts from the run\'s input', async () => {
+        const {spy} = await armedEditor({
+            aaxis_ontology_flow_debug_arm: queue(armed(), caught()),
+            aaxis_ontology_flow_debug_disarm: {body: {success: true}},
+            aaxis_ontology_flow_debug_step: tick()
+        });
+        expect(stored()).toEqual({7: ['t1']});
+
+        await vi.advanceTimersByTimeAsync(4000);
+
+        expect(tile('nightly').classList.contains('has-breakpoint')).toBe(false);
+        expect(stored()).toEqual({});
+        const started = sentTo(spy, 'aaxis_ontology_flow_debug_step');
+        expect(started).toHaveLength(1);
+        expect(started[0].input).toEqual({captureKey: 'a'.repeat(32)});
+        expect(started[0].flowId).toBe(7);
+        expect($('.aaxis-flow-editor__debugger').prop('hidden')).toBe(false);
+        // No more heartbeats: the breakpoint is gone (and a session is open).
+        await vi.advanceTimersByTimeAsync(12000);
+        expect(sentTo(spy, 'aaxis_ontology_flow_debug_arm')).toHaveLength(2);
+    });
+
+    it('pauses the arms while a debug session is open and re-arms when it closes', async () => {
+        const {editor, spy} = await armedEditor({
+            aaxis_ontology_flow_debug_arm: armed(),
+            aaxis_ontology_flow_debug_disarm: {body: {success: true}},
+            aaxis_ontology_flow_debug_step: tick(),
+            aaxis_ontology_flow_debug_stop: {body: {success: true}}
+        });
+
+        root(editor).find('[data-role="debug-step"]').trigger('click');
+        await vi.advanceTimersByTimeAsync(0);
+        expect(sentTo(spy, 'aaxis_ontology_flow_debug_disarm')).toEqual([{token: 'a'.repeat(32)}]);
+        // The trigger's breakpoint is no pause point: the session's map leaves it out.
+        expect(sentTo(spy, 'aaxis_ontology_flow_debug_step')[0].breakpoints).toEqual({});
+        await vi.advanceTimersByTimeAsync(12000);
+        expect(sentTo(spy, 'aaxis_ontology_flow_debug_arm')).toHaveLength(1);
+
+        $('.aaxis-flow-editor__debugger [data-role="debug-cancel"], .aaxis-flow-editor__debugger .aaxis-flow-editor__debug-btn--stop').first().trigger('click');
+        await vi.advanceTimersByTimeAsync(0);
+        expect(sentTo(spy, 'aaxis_ontology_flow_debug_arm')).toHaveLength(2);
+        expect(tile('nightly').classList.contains('has-breakpoint')).toBe(true);
+    });
+
+    it('disarms on leaving the editor', async () => {
+        const {editor, spy} = await armedEditor({aaxis_ontology_flow_debug_arm: armed(), aaxis_ontology_flow_debug_disarm: {body: {success: true}}});
+        await vi.advanceTimersByTimeAsync(0);
+
+        editor.dispose();
+
+        expect(sentTo(spy, 'aaxis_ontology_flow_debug_disarm')).toEqual([{token: 'a'.repeat(32)}]);
+        const call = spy.mock.calls.find((c: any[]) => String(c[0]).startsWith('/aaxis_ontology_flow_debug_disarm'));
+        expect(call[1].keepalive).toBe(true);
     });
 });
 

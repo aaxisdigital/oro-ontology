@@ -33,6 +33,8 @@ class OroEntityReader
 {
     /** The owner's identifier, selected under this alias when to-many attributes need it. */
     private const string OWNER_ALIAS = 'aaxis_owner_id';
+    /** The identifier of a by-identifier read, selected under this alias (and dropped). */
+    private const string RECORD_ID_ALIAS = 'aaxis_record_id';
     /** Ids per related-records lookup: keeps the IN list well under PostgreSQL's parameter limit. */
     private const int RELATED_CHUNK = 1000;
     /** Columns a related object never carries. */
@@ -81,6 +83,48 @@ class OroEntityReader
             ->getArrayResult();
 
         return $rows === [] ? null : $this->finish($em, $md, $rows, $toMany, $fields)[0];
+    }
+
+    /**
+     * The records with these IDENTIFIERS (the Oro entity's own id, whatever the unique attribute
+     * is), keyed by identifier — what the Entity Change trigger reads before and after a flush.
+     * Ids with no record are left out; read in chunks of {@see RELATED_CHUNK}.
+     *
+     * @param list<int|string> $ids
+     *
+     * @return array<string, array<string, mixed>>
+     *
+     * @throws OntologyApiException when the entity does not map to a readable Oro entity (or
+     *                              has a composite identifier)
+     */
+    public function readByIdentifiers(OntologyEntity $entity, array $ids): array
+    {
+        [$em, $md, $selects, $toMany, $fields] = $this->prepare($entity);
+        if ($md->isIdentifierComposite) {
+            throw $this->unreadable($entity, 'its identifier is composite');
+        }
+        $idField = $md->getSingleIdentifierFieldName();
+        $records = [];
+        foreach (array_chunk(array_values(array_unique(array_map('strval', $ids))), self::RELATED_CHUNK) as $chunk) {
+            $rows = $em->createQuery(sprintf(
+                'SELECT %s, e.%s AS %s FROM %s e WHERE e.%s IN (:ids)',
+                implode(', ', $selects),
+                $idField,
+                self::RECORD_ID_ALIAS,
+                $md->getName(),
+                $idField
+            ))->setParameter('ids', $chunk)->getArrayResult();
+            $keys = [];
+            foreach ($rows as $i => $row) {
+                $keys[$i] = (string) $row[self::RECORD_ID_ALIAS];
+                unset($rows[$i][self::RECORD_ID_ALIAS]);
+            }
+            foreach ($this->finish($em, $md, array_values($rows), $toMany, $fields) as $i => $payload) {
+                $records[$keys[$i]] = $payload;
+            }
+        }
+
+        return $records;
     }
 
     /**

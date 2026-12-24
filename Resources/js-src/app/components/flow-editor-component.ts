@@ -312,6 +312,24 @@ interface SettingsSection {
     problems?: () => Record<string, string>;
 }
 
+/** The queues and topics the Message Queue trigger / Queue Message step suggest (aaxis_ontology_flow_mq_catalog). */
+interface MqCatalog {
+    queues: Array<{name: string; transport: string}>;
+    topics: Array<{name: string; queues: string[]; description: string}>;
+}
+
+/**
+ * The triggers whose REAL runs a Debug Breakpoint can catch (FlowDebugTrap::REAL_TRIGGERS): the
+ * next one opens in this editor's debugger, once. A Subflow entry is only ever called.
+ */
+const CATCHABLE_TRIGGERS = new Set(['cron', 'endpoint', 'entity_change', 'message_queue']);
+
+/** How often an open editor tells the server its trigger breakpoints are still there. */
+const ARM_HEARTBEAT_MS = 4000;
+
+/** What an Entity Change trigger can listen to (FlowStepConfigRules::ENTITY_OPERATIONS). */
+const ENTITY_OPERATIONS = ['create', 'update', 'delete'];
+
 /** One rule of a settings section: the config key it judges, and its problem ('' = fine). */
 type FieldRule = [string, () => string];
 
@@ -709,7 +727,7 @@ const ENDPOINT_RESPONSE_EXAMPLE = '{\n    statusCode: 200,\n    body: payload\n}
  * placeholder types are valid empty and start clean.
  */
 const REQUIRES_CONFIG = new Set([
-    'choice', 'sub_flow', 'foreach', 'logger', 'event', 'ms_teams', 'invoke_php',
+    'choice', 'sub_flow', 'foreach', 'logger', 'event', 'ms_teams', 'email', 'invoke_php', 'queue_message',
     'dwl_transform', 'invoke', 'entity_read', 'entity_write', 'sql_query',
     'file_read', 'file_write', 'file_list', 'file_delete', 'file_rename'
 ]);
@@ -850,6 +868,12 @@ class OntologyFlowEditorComponent extends BaseComponent {
     private selection!: Set<PlacedStep>;
     /** Step ids of the ACTIVE canvas carrying a debug breakpoint (see toggleBreakpoint). */
     private breakpoints!: Set<string>;
+    /** Trigger breakpoints armed on the server: flow id → the arm's token (see syncTriggerArms). */
+    private armTokens!: Map<number, string>;
+    private armTimer!: number | null;
+    private armBusy!: boolean;
+    /** A caught run that arrived while a debug session was open: debugged once it closes. */
+    private pendingCapture!: {flowId: number; key: string; trigger: string} | null;
     private menuEl!: HTMLElement | null;
     private redrawScheduled!: boolean;
     private savedState!: string;
@@ -957,6 +981,9 @@ class OntologyFlowEditorComponent extends BaseComponent {
     private catalogConnectors!: Promise<any> | null;
     private catalogFlows!: Promise<any> | null;
     private catalogPhpClasses!: Promise<any> | null;
+    private catalogMq!: Promise<MqCatalog> | null;
+    /** Makes the topic datalists' ids unique. */
+    private datalistSeq!: number;
     private phpMethodsCache!: Record<string, Promise<any>>;
 
     initialize(options: FlowEditorOptions): void {
@@ -969,6 +996,8 @@ class OntologyFlowEditorComponent extends BaseComponent {
         this.catalogConnectors = null;
         this.catalogFlows = null;
         this.catalogPhpClasses = null;
+        this.catalogMq = null;
+        this.datalistSeq = 0;
         this.phpMethodsCache = {};
         this.steps = [];
         this.links = [];
@@ -976,6 +1005,10 @@ class OntologyFlowEditorComponent extends BaseComponent {
         this.startId = null;
         this.selection = new Set();
         this.breakpoints = new Set();
+        this.armTokens = new Map();
+        this.armTimer = null;
+        this.armBusy = false;
+        this.pendingCapture = null;
         this.menuEl = null;
         this.redrawScheduled = false;
         this.savedState = '';
@@ -1872,11 +1905,15 @@ class OntologyFlowEditorComponent extends BaseComponent {
     private static readonly BREAKPOINT_STORE_KEY = 'aaxis.ontology.flowEditor.breakpoints';
 
     /**
-     * Which steps can carry a breakpoint: anything the debugger stops BEFORE — not a trigger (it
-     * always runs first) nor an inner flow's box (its elements are what runs).
+     * Which steps can carry a breakpoint: anything the debugger stops BEFORE — not an inner flow's
+     * box (its elements are what runs) — and the TRIGGER of a saved flow, when it is one whose real
+     * runs can be caught: there the breakpoint catches the next real run (see syncTriggerArms).
      */
     private canBreak(step: PlacedStep): boolean {
-        return this.stepMeta[step.type]?.category !== 'trigger' && !this.isInner(step);
+        if (this.stepMeta[step.type]?.category === 'trigger') {
+            return CATCHABLE_TRIGGERS.has(step.type) && Boolean((this.flow as any)?.id);
+        }
+        return !this.isInner(step);
     }
 
     /** The stored breakpoints of every saved flow. */
@@ -1920,6 +1957,7 @@ class OntologyFlowEditorComponent extends BaseComponent {
             return step !== null && this.canBreak(step);
         }));
         this.paintBreakpoints();
+        this.syncTriggerArms();
     }
 
     private paintBreakpoints(): void {
@@ -1937,9 +1975,135 @@ class OntologyFlowEditorComponent extends BaseComponent {
             this.breakpoints.delete(step.id);
         } else if (this.canBreak(step)) {
             this.breakpoints.add(step.id);
+            if (this.stepMeta[step.type]?.category === 'trigger') {
+                messenger.notificationFlashMessage('info', __('aaxis.ontology.flow_editor.trigger_breakpoint_armed'));
+            }
         }
         this.paintBreakpoints();
         this.persistBreakpoints();
+        this.syncTriggerArms();
+    }
+
+    // --- Trigger breakpoints: catching the next REAL run ---------------------------------
+
+    /**
+     * The flows (open tabs) whose trigger carries a breakpoint: flow id → the trigger's step id.
+     * None while a debug session is open — the arms pause, so a real run meanwhile just runs.
+     */
+    private armedFlows(): Map<number, string> {
+        const armed = new Map<number, string>();
+        if (this.debugSession) {
+            return armed;
+        }
+        (this.tabs || []).forEach((tab, index) => {
+            const active = index === this.activeTab;
+            const flowId = Number((active ? this.flow : tab.flow)?.id || 0);
+            if (!flowId) {
+                return;
+            }
+            const ids = active ? [...this.breakpoints] : (tab.breakpoints ?? this.storedBreakpoints()[String(flowId)] ?? []);
+            const steps: any[] = active ? this.steps : (tab.design?.steps || tab.flow?.design?.steps || []);
+            const trigger = steps.find(st => CATCHABLE_TRIGGERS.has(st.type) && ids.includes(st.id));
+            if (trigger) {
+                armed.set(flowId, String(trigger.id));
+            }
+        });
+        return armed;
+    }
+
+    /**
+     * Keeps the server's arms in step with the trigger breakpoints: a flow whose trigger lost its
+     * breakpoint (or whose tab closed) is disarmed at once, and while any is armed a heartbeat
+     * every ARM_HEARTBEAT_MS keeps the arms alive — the server catches nothing for an editor it
+     * has not heard from in a while (FlowDebugTrap::HEARTBEAT_SECONDS), so a closed page never
+     * swallows real runs. Each heartbeat also asks whether a real run was caught.
+     */
+    private syncTriggerArms(): void {
+        if (!this.armTokens) {
+            return; // restoreBreakpoints before initialize() finished
+        }
+        const wanted = this.armedFlows();
+        this.armTokens.forEach((token, flowId) => {
+            if (!wanted.has(flowId)) {
+                this.armTokens.delete(flowId);
+                apiFetch(routing.generate('aaxis_ontology_flow_debug_disarm', {id: flowId}), 'POST', {token}).catch(() => undefined);
+            }
+        });
+        if (wanted.size && this.armTimer === null) {
+            this.armTimer = window.setInterval(() => this.armHeartbeat(), ARM_HEARTBEAT_MS);
+            this.armHeartbeat();
+        } else if (!wanted.size && this.armTimer !== null) {
+            window.clearInterval(this.armTimer);
+            this.armTimer = null;
+        }
+    }
+
+    private armHeartbeat(): void {
+        const wanted = this.armedFlows();
+        if (this.armBusy || this.disposed || !wanted.size) {
+            return;
+        }
+        this.armBusy = true;
+        const beats = [...wanted.keys()].map(flowId => apiFetch(
+            routing.generate('aaxis_ontology_flow_debug_arm', {id: flowId}),
+            'POST',
+            {token: this.armTokens.get(flowId) || null}
+        ).then(res => {
+            if (!res.ok || this.disposed) {
+                return;
+            }
+            if (res.data?.captured) {
+                this.armTokens.delete(flowId);
+                this.debugCaughtRun({flowId, key: String(res.data.captured.key), trigger: String(res.data.captured.trigger || '')});
+            } else if (res.data?.token && this.armedFlows().has(flowId)) {
+                this.armTokens.set(flowId, String(res.data.token));
+            }
+        }).catch(() => undefined));
+        void Promise.all(beats).then(() => {
+            this.armBusy = false;
+        });
+    }
+
+    /**
+     * A real run the trigger breakpoint caught: the breakpoint goes (it stops ONCE), the flow's
+     * tab comes to the front and a normal Debug session starts from the run's own input — kept
+     * on the server, the session only names it (`captureKey`). While another session is open the
+     * run waits for it to close.
+     */
+    private debugCaughtRun(caught: {flowId: number; key: string; trigger: string}): void {
+        const index = (this.tabs || []).findIndex((tab, i) => Number((i === this.activeTab ? this.flow : tab.flow)?.id || 0) === caught.flowId);
+        if (index < 0) {
+            return;
+        }
+        this.clearTriggerBreakpoint(index);
+        if (this.debugSession) {
+            this.pendingCapture = caught;
+            return;
+        }
+        this.switchTab(index);
+        messenger.notificationFlashMessage('info', __('aaxis.ontology.flow_editor.trigger_breakpoint_caught', {
+            flow: this.tabTitle(this.tabs[this.activeTab], true), trigger: caught.trigger
+        }));
+        this.startDebugSession('step', {captureKey: caught.key});
+    }
+
+    /** Takes the breakpoint off the trigger of a tab's flow (active or stashed). */
+    private clearTriggerBreakpoint(index: number): void {
+        if (index === this.activeTab) {
+            this.steps.filter(st => CATCHABLE_TRIGGERS.has(st.type)).forEach(st => this.breakpoints.delete(st.id));
+            this.paintBreakpoints();
+            this.persistBreakpoints();
+            return;
+        }
+        const tab = this.tabs[index];
+        const flowId = Number(tab.flow?.id || 0);
+        const steps: any[] = tab.design?.steps || tab.flow?.design?.steps || [];
+        const triggers = new Set(steps.filter(st => CATCHABLE_TRIGGERS.has(st.type)).map(st => String(st.id)));
+        const kept = (tab.breakpoints ?? this.storedBreakpoints()[String(flowId)] ?? []).filter(id => !triggers.has(id));
+        tab.breakpoints = kept;
+        if (flowId) {
+            this.writeBreakpoints(flowId, kept);
+        }
     }
 
     /**
@@ -1949,12 +2113,15 @@ class OntologyFlowEditorComponent extends BaseComponent {
      */
     private debugBreakpointMap(homeIndex: number): Record<string, string[]> {
         const home = this.tabs?.[homeIndex];
-        const homeIds = homeIndex === this.activeTab || !home ? [...this.breakpoints] : (home.breakpoints ?? this.storedBreakpoints()[String((home.flow as any)?.id)] ?? []);
-        const map: Record<string, string[]> = homeIds.length ? {root: homeIds} : {};
-        const stored = this.storedBreakpoints();
         const homeSteps = homeIndex === this.activeTab || !home
             ? this.steps
             : ((home.design?.steps || home.flow?.design?.steps || []) as any[]);
+        // A TRIGGER's breakpoint catches a real run (syncTriggerArms) — it is no pause point.
+        const triggerIds = new Set(homeSteps.filter((st: any) => CATCHABLE_TRIGGERS.has(st.type)).map((st: any) => String(st.id)));
+        const homeIds = (homeIndex === this.activeTab || !home ? [...this.breakpoints] : (home.breakpoints ?? this.storedBreakpoints()[String((home.flow as any)?.id)] ?? []))
+            .filter(id => !triggerIds.has(String(id)));
+        const map: Record<string, string[]> = homeIds.length ? {root: homeIds} : {};
+        const stored = this.storedBreakpoints();
         const records = new Map((this.catalogFlowRecords || []).map(f => [String(f.id), f]));
         const queue: string[] = [];
         // A subflow NAMED by an expression is known only at run time: it may be any of them.
@@ -3073,6 +3240,7 @@ class OntologyFlowEditorComponent extends BaseComponent {
                 this.renderTabs();
                 this.syncTabsUrl();
             }
+            this.syncTriggerArms();
         };
         if (dirty) {
             this.confirmDialog(
@@ -3698,6 +3866,14 @@ class OntologyFlowEditorComponent extends BaseComponent {
                 return [this.msTeamsSection($top, $body, initial, $input)];
             case 'invoke_php':
                 return [this.invokePhpSection($top, $body, panel, initial, $input)];
+            case 'queue_message':
+                return [this.queueMessageSection($top, $body, panel, initial, $input)];
+            case 'email':
+                return [this.emailSection($top, $body, panel, initial, $input)];
+            case 'entity_change':
+                return this.entityChangeSection($top, $body, panel, initial, $input);
+            case 'message_queue':
+                return this.messageQueueSection($top, $body, panel, initial, $input);
             case 'cron':
                 // Schedule owns the first row too (Enabled | Name | Mode).
                 return [this.scheduleSection($top, $body, initial, $input)];
@@ -3723,11 +3899,7 @@ class OntologyFlowEditorComponent extends BaseComponent {
             enabled.$col,
             this.settingsCol('step_name_label', $input, 2)
         ));
-        const sections: SettingsSection[] = [{error: () => '', merge: enabled.merge}];
-        if (step.type === 'entity_change') {
-            sections.push(this.systemEntitySection($body, initial));
-        }
-        return sections;
+        return [{error: () => '', merge: enabled.merge}];
     }
 
     // --- Step settings: per-type configuration sections ---------------------------------
@@ -4102,6 +4274,270 @@ class OntologyFlowEditorComponent extends BaseComponent {
                 params: params.value().trim()
             }),
             ready
+        };
+    }
+
+    /**
+     * Entity Change trigger: Enabled | Name, then the System | Entity it listens to (INTERNAL
+     * systems only — the records are the Oro entity's own), then which operations fire it
+     * (Create / Update / Delete) | the Variable the change lands in (default payload):
+     * `{operation, before, after, changed}`, before/after read as the entity reads its records.
+     */
+    private entityChangeSection($top: any, $body: any, panel: HTMLElement, initial: Record<string, any>, $nameInput: any): SettingsSection[] {
+        const enabled = this.enabledSwitch(initial);
+        $top.append($('<div/>', {'class': 'aaxis-flow-editor__settings-row'}).append(
+            enabled.$col,
+            this.settingsCol('step_name_label', $nameInput, 2)
+        ));
+        panel.classList.add('is-medium');
+
+        const pair = this.systemEntitySection($body, initial, true, undefined, {internalOnly: true});
+        const stored: string[] = Array.isArray(initial.operations) && initial.operations.length ? initial.operations : ENTITY_OPERATIONS;
+        const switches = ENTITY_OPERATIONS.map(op => {
+            const control = this.plainSwitch(stored.includes(op), `entity_change_op_${op}`);
+            control.$switch.attr('data-operation', op).append($('<span/>', {
+                'class': 'aaxis-flow-editor__switch-text', text: __(`aaxis.ontology.flow_editor.entity_change_op_${op}`)
+            }));
+            return {op, control};
+        });
+        const $operations = $('<div/>', {'class': 'aaxis-flow-editor__operations', 'data-role': 'operations', tabindex: -1})
+            .append(switches.map(sw => sw.control.$switch));
+        const variable = this.triggerVariableInput(initial);
+        $body.append($('<div/>', {'class': 'aaxis-flow-editor__settings-row'}).append(
+            this.settingsCol('entity_change_operations_label', $operations, 1.6),
+            this.settingsCol('trigger_variable_label', variable.$input)
+        ));
+        $body.append($('<p/>', {'class': 'aaxis-flow-editor__settings-hint', html: __('aaxis.ontology.flow_editor.entity_change_hint')}));
+
+        const picked = (): string[] => switches.filter(sw => sw.control.isOn()).map(sw => sw.op);
+        const rules: FieldRule[] = [
+            ...pair.rules,
+            ['operations', () => (picked().length ? '' : __('aaxis.ontology.flow_editor.entity_change_operations_required'))],
+            ['destination', variable.problem]
+        ];
+
+        return [{error: () => '', merge: enabled.merge}, {
+            ...ruled(rules),
+            fields: {...pair.fields, operations: $operations, destination: variable.$input},
+            merge: config => ({...pair.merge(config), operations: picked(), destination: variable.value()}),
+            ready: pair.ready
+        }];
+    }
+
+    /**
+     * Message Queue trigger: Enabled | Name, then the Queue (any, or one of the application's) | the
+     * Topic — the message key — watched, then the Variable the message body lands in (default
+     * payload; JSON decoded, plain text otherwise).
+     */
+    private messageQueueSection($top: any, $body: any, panel: HTMLElement, initial: Record<string, any>, $nameInput: any): SettingsSection[] {
+        const enabled = this.enabledSwitch(initial);
+        $top.append($('<div/>', {'class': 'aaxis-flow-editor__settings-row'}).append(
+            enabled.$col,
+            this.settingsCol('step_name_label', $nameInput, 2)
+        ));
+        panel.classList.add('is-medium');
+
+        const mq = this.mqFields(initial, 'message_queue_any');
+        const variable = this.triggerVariableInput(initial);
+        $body.append($('<div/>', {'class': 'aaxis-flow-editor__settings-row'}).append(
+            this.settingsCol('mq_queue_label', mq.$queue),
+            this.settingsCol('mq_topic_label', mq.$topic, 2)
+        ));
+        $body.append($('<div/>', {'class': 'aaxis-flow-editor__settings-row'}).append(
+            this.settingsCol('trigger_variable_label', variable.$input)
+        ));
+        $body.append($('<p/>', {'class': 'aaxis-flow-editor__settings-hint', html: __('aaxis.ontology.flow_editor.message_queue_hint')}));
+
+        return [{error: () => '', merge: enabled.merge}, {
+            ...ruled([
+                ['topic', () => (mq.topic() === '' ? __('aaxis.ontology.flow_editor.mq_topic_required') : '')],
+                ['destination', variable.problem]
+            ]),
+            fields: {queue: mq.$queue, topic: mq.$topicInput, destination: variable.$input},
+            merge: config => ({...config, queue: mq.queue(), topic: mq.topic(), destination: variable.value()}),
+            ready: mq.ready
+        }];
+    }
+
+    /**
+     * Queue Message — Name, then Queue (where Oro routes the topic, or one of the application's) |
+     * Topic (the message key), then the always-DWL Payload: its result is the message body (an
+     * object or a list as JSON, anything else as text).
+     */
+    private queueMessageSection($top: any, $body: any, panel: HTMLElement, initial: Record<string, any>, $nameInput: any): SettingsSection {
+        $top.append($('<div/>', {'class': 'aaxis-flow-editor__settings-row'}).append(
+            this.settingsCol('step_name_label', $nameInput)
+        ));
+        const mq = this.mqFields(initial, 'queue_message_queue_routed');
+        $top.append($('<div/>', {'class': 'aaxis-flow-editor__settings-row'}).append(
+            this.settingsCol('mq_queue_label', mq.$queue),
+            this.settingsCol('mq_topic_label', mq.$topic, 2)
+        ));
+        const payload = createDwlField({
+            label: __('aaxis.ontology.flow_editor.queue_message_payload_label'),
+            value: String(initial.payload || ''),
+            dwl: true,
+            fixed: true, // the payload IS a DWL expression — no pure-text mode
+            editorClass: 'aaxis-flow-editor__settings-textarea aaxis-flow-editor__settings-textarea--compact'
+        });
+        $body.append(payload.$el);
+        $body.append($('<p/>', {'class': 'aaxis-flow-editor__settings-hint', html: __('aaxis.ontology.flow_editor.queue_message_hint')}));
+        panel.classList.add('is-wide');
+
+        return {
+            ...ruled([
+                ['topic', () => (mq.topic() === '' ? __('aaxis.ontology.flow_editor.mq_topic_required') : '')],
+                ['payload', () => (payload.value().trim() === '' ? __('aaxis.ontology.flow_editor.queue_message_payload_required') : '')]
+            ]),
+            fields: {queue: mq.$queue, topic: mq.$topicInput, payload: payload.$textarea},
+            merge: config => ({...config, queue: mq.queue(), topic: mq.topic(), payload: payload.value().trim()}),
+            ready: mq.ready
+        };
+    }
+
+    /**
+     * Email — Name, then To, Cc | Bcc and Subject (each a one-line text or DWL), then the Body
+     * (text or DWL): sent through OroCommerce's mailer from the email-notification sender. The
+     * addresses are separated by commas or semicolons — as DWL, a list of them works too; a body
+     * with HTML markup goes as HTML.
+     */
+    private emailSection($top: any, $body: any, panel: HTMLElement, initial: Record<string, any>, $nameInput: any): SettingsSection {
+        $top.append($('<div/>', {'class': 'aaxis-flow-editor__settings-row'}).append(
+            this.settingsCol('step_name_label', $nameInput)
+        ));
+        const line = (key: string, labelKey: string, placeholderKey?: string): any => createDwlInput({
+            value: String(initial[key] || ''),
+            dwl: initial[`${key}_dwl`] === true,
+            label: __(`aaxis.ontology.flow_editor.${labelKey}`),
+            placeholder: placeholderKey ? __(`aaxis.ontology.flow_editor.${placeholderKey}`) : undefined,
+            maxlength: 2048
+        });
+        const to = line('to', 'email_to_label', 'email_address_placeholder');
+        const cc = line('cc', 'email_cc_label');
+        const bcc = line('bcc', 'email_bcc_label');
+        const subject = line('subject', 'email_subject_label');
+        to.$input.attr('data-role', 'email-to');
+        cc.$input.attr('data-role', 'email-cc');
+        bcc.$input.attr('data-role', 'email-bcc');
+        subject.$input.attr('data-role', 'email-subject');
+        $body.append(
+            $('<div/>', {'class': 'aaxis-flow-editor__settings-row'}).append(this.settingsCol('email_to_label', to.$el)),
+            $('<div/>', {'class': 'aaxis-flow-editor__settings-row'}).append(
+                this.settingsCol('email_cc_label', cc.$el),
+                this.settingsCol('email_bcc_label', bcc.$el)
+            ),
+            $('<div/>', {'class': 'aaxis-flow-editor__settings-row'}).append(this.settingsCol('email_subject_label', subject.$el))
+        );
+        const message = createDwlField({
+            label: __('aaxis.ontology.flow_editor.email_body_label'),
+            value: String(initial.body || ''),
+            dwl: initial.body_dwl === true,
+            editorClass: 'aaxis-flow-editor__settings-textarea'
+        });
+        $body.append(message.$el);
+        $body.append($('<p/>', {'class': 'aaxis-flow-editor__settings-hint', html: __('aaxis.ontology.flow_editor.email_hint')}));
+        panel.classList.add('is-wide');
+
+        return {
+            ...ruled([
+                ['to', () => (to.value().trim() === '' ? __('aaxis.ontology.flow_editor.email_to_required') : '')],
+                ['subject', () => (subject.value().trim() === '' ? __('aaxis.ontology.flow_editor.email_subject_required') : '')]
+            ]),
+            fields: {to: to.$input, cc: cc.$input, bcc: bcc.$input, subject: subject.$input, body: message.$textarea},
+            merge: config => ({
+                ...config,
+                to: to.value().trim(),
+                to_dwl: to.isDwl(),
+                cc: cc.value().trim(),
+                cc_dwl: cc.isDwl(),
+                bcc: bcc.value().trim(),
+                bcc_dwl: bcc.isDwl(),
+                subject: subject.value().trim(),
+                subject_dwl: subject.isDwl(),
+                body: message.value(),
+                body_dwl: message.isDwl()
+            })
+        };
+    }
+
+    /**
+     * The Queue select + Topic input of the Message Queue trigger and the Queue Message step. The queue's
+     * first option ('' — `emptyKey`) is "any queue" / "where Oro routes the topic"; the others are
+     * the application's queues. The topic suggests every topic Oro knows (a datalist — any other
+     * name is fine too: outside systems need no registration). A stored value the catalog does not
+     * list stays selectable.
+     */
+    private mqFields(initial: Record<string, any>, emptyKey: string): {$queue: any; $topic: any; $topicInput: any; queue: () => string; topic: () => string; ready: Promise<any>} {
+        const storedQueue = String(initial.queue || '');
+        const $queue = $('<select/>', {'class': 'form-control no-uniform', 'data-role': 'mq-queue'})
+            .append($('<option/>', {value: '', text: __(`aaxis.ontology.flow_editor.${emptyKey}`)}));
+        this.datalistSeq += 1;
+        const listId = `aaxis-flow-mq-topics-${this.datalistSeq}`;
+        const $topics = $('<datalist/>', {id: listId});
+        const $topicInput = $('<input/>', {
+            type: 'text', 'class': 'form-control', maxlength: 255, autocomplete: 'off', spellcheck: false,
+            list: listId, 'data-role': 'mq-topic', placeholder: __('aaxis.ontology.flow_editor.mq_topic_placeholder'),
+            value: String(initial.topic || '')
+        });
+        const addQueue = (name: string, text: string): void => {
+            if (!$queue.find('option').filter((_i: number, o: HTMLOptionElement) => o.value === name).length) {
+                $queue.append($('<option/>', {value: name, text}));
+            }
+        };
+        if (storedQueue !== '') {
+            addQueue(storedQueue, storedQueue);
+            $queue.val(storedQueue);
+        }
+        const ready = this.mqCatalog()
+            .then(catalog => {
+                catalog.queues.forEach(q => {
+                    // A stored queue added before the catalog came keeps its option: name it properly.
+                    $queue.find('option').filter((_i: number, o: HTMLOptionElement) => o.value === q.name).remove();
+                    addQueue(q.name, q.name === q.transport ? q.name : `${q.name} (${q.transport})`);
+                });
+                catalog.topics.forEach(t => $topics.append($('<option/>', {value: t.name, text: t.description || t.queues.join(', ')})));
+            })
+            .catch(() => messenger.notificationFlashMessage('error', __('aaxis.ontology.flow_editor.catalog_load_error')))
+            .then(() => {
+                if (storedQueue !== '') {
+                    addQueue(storedQueue, storedQueue);
+                }
+                $queue.val(storedQueue);
+            });
+
+        return {
+            $queue,
+            $topic: $('<div/>', {'class': 'aaxis-flow-editor__mq-topic'}).append($topicInput, $topics),
+            $topicInput,
+            queue: () => String($queue.val() || ''),
+            topic: () => String($topicInput.val() || '').trim(),
+            ready
+        };
+    }
+
+    /**
+     * The Variable of an Entity Change / Message Queue trigger: the context key its event lands in —
+     * `payload` by default, a DWL identifier (the flow's steps read it by name) that is not a
+     * reserved key.
+     */
+    private triggerVariableInput(initial: Record<string, any>): {$input: any; value: () => string; problem: () => string} {
+        const $input = $('<input/>', {
+            type: 'text', 'class': 'form-control', maxlength: 64, spellcheck: false,
+            'data-role': 'trigger-variable', placeholder: 'payload', value: String(initial.destination || 'payload')
+        });
+        const value = (): string => String($input.val() || '').trim() || 'payload';
+        const reserved = new Set(['flowuuid', 'choiceresults']);
+
+        return {
+            $input,
+            value,
+            problem: () => {
+                const name = value();
+                if (!/^[A-Za-z_]\w*$/.test(name)) {
+                    return __('aaxis.ontology.flow_editor.trigger_variable_invalid');
+                }
+                return reserved.has(name.toLowerCase()) ? __('aaxis.ontology.flow_editor.trigger_variable_reserved', {name}) : '';
+            }
         };
     }
 
@@ -4645,7 +5081,7 @@ class OntologyFlowEditorComponent extends BaseComponent {
      * entity may have changed (initial load included); `attributes()` exposes the currently
      * selected entity's attributes (e.g. for the reader's Order By options).
      */
-    private systemEntitySection($body: any, initial: Record<string, any>, inline = false, onChange?: () => void): SettingsSection & {ready: Promise<any>; rules: FieldRule[]; fields: Record<string, any>; attributes: () => {name: string}[]} {
+    private systemEntitySection($body: any, initial: Record<string, any>, inline = false, onChange?: () => void, opts: {internalOnly?: boolean} = {}): SettingsSection & {ready: Promise<any>; rules: FieldRule[]; fields: Record<string, any>; attributes: () => {name: string}[]} {
         const $system = $('<select/>', {'class': 'form-control', disabled: true});
         const $entity = $('<select/>', {'class': 'form-control', disabled: true});
         const loadingOption = (): any => $('<option/>', {value: '', text: __('aaxis.ontology.flow_editor.loading')});
@@ -4669,10 +5105,13 @@ class OntologyFlowEditorComponent extends BaseComponent {
         };
 
         const ready = this.entityCatalog()
-            .then((data: {systems?: {name: string}[]; entities?: any[]}) => {
-                entities = data.entities || [];
+            .then((data: {systems?: {name: string; external?: boolean}[]; entities?: any[]}) => {
+                // `internalOnly` (Entity Change): the systems whose records are Oro entities.
+                const systems = (data.systems || []).filter(s => !opts.internalOnly || s.external === false);
+                const names = new Set(systems.map(s => s.name));
+                entities = (data.entities || []).filter((e: any) => names.has(e.systemName));
                 $system.empty().append($('<option/>', {value: '', text: __('aaxis.ontology.flow_editor.choose_placeholder')}));
-                (data.systems || []).forEach(s => {
+                systems.forEach(s => {
                     $system.append($('<option/>', {value: s.name, text: s.name, selected: s.name === String(initial.system || '')}));
                 });
                 $system.prop('disabled', false);
@@ -7342,39 +7781,61 @@ class OntologyFlowEditorComponent extends BaseComponent {
     // --- Debug execution ---------------------------------------------------------
 
     /**
-     * Gathers the trigger input and hands it to `run` — cron/queue triggers execute right away,
-     * entity change first asks for its event (system/entity + payload). Shared by Run Now and
-     * the step-by-step Debug.
+     * Gathers the trigger input and hands it to `run` — schedule/endpoint triggers execute right
+     * away, Entity Change and Message first ask for their event (the change / the message body).
+     * Shared by Run Now and the step-by-step Debug.
      */
     private collectDebugInput(run: (input: Record<string, any>) => void): void {
         const trigger = this.findTrigger();
         if (!trigger) {
             return;
         }
-        if (trigger.type === 'entity_change') {
+        if (trigger.type === 'entity_change' || trigger.type === 'message_queue') {
             this.openDebugInput(trigger, run);
         } else {
             run({});
         }
     }
 
-    /** Entity-change triggers debug with an event: system/entity (prefilled from the trigger) + payload. */
+    /**
+     * The event a debug run of an Entity Change / Message Queue trigger starts from, loaded into the
+     * trigger's variable like a real one: an Entity Change asks for system/entity (prefilled from
+     * the trigger) and the change — prefilled with its shape, {operation, before, after,
+     * changed}; a Message for the body (JSON, or plain text sent as it is).
+     */
     private openDebugInput(trigger: PlacedStep, run: (input: Record<string, any>) => void): void {
+        const isMessageQueue = trigger.type === 'message_queue';
         const dialog = new Dialog({title: __('aaxis.ontology.flow_editor.debug_input_title'), width: '560px'});
         const $content = dialog.open();
 
         const $form = $('<div/>', {'class': 'aaxis-flow-editor__settings-body'});
-        const pair = this.systemEntitySection($form, {
+        const pair = isMessageQueue ? null : this.systemEntitySection($form, {
             system: trigger.config?.system || '',
             entity: trigger.config?.entity || ''
-        }, true);
+        }, true, undefined, {internalOnly: true});
         const $payload = $('<textarea/>', {
             'class': 'form-control aaxis-flow-editor__settings-textarea',
-            rows: 8,
-            placeholder: '{ }'
+            rows: isMessageQueue ? 8 : 14,
+            spellcheck: false,
+            'data-role': 'debug-payload',
+            placeholder: isMessageQueue ? __('aaxis.ontology.flow_editor.debug_message_placeholder') : '{ }'
         });
+        if (!isMessageQueue) {
+            $payload.val(JSON.stringify({
+                operation: 'update',
+                before: {id: 1},
+                after: {id: 1},
+                changed: []
+            }, null, 2));
+        }
         const $error = $('<p/>', {'class': 'aaxis-flow-editor__settings-error', text: ''});
-        $form.append(this.settingsLabel('debug_payload_label'), $payload, $error);
+        const variable = String(trigger.config?.destination || 'payload');
+        $form.append(
+            this.settingsLabel(isMessageQueue ? 'debug_message_label' : 'debug_change_label'),
+            $payload,
+            $('<p/>', {'class': 'aaxis-flow-editor__settings-hint', text: __('aaxis.ontology.flow_editor.debug_event_hint', {variable})}),
+            $error
+        );
         $content.append($form);
 
         const $actions = $('<div/>', {'class': 'aaxis-ontology-confirm__actions'});
@@ -7386,22 +7847,27 @@ class OntologyFlowEditorComponent extends BaseComponent {
         $cancel.on('click', () => dialog.close());
         $run.on('click', () => {
             $error.text('');
-            const pairError = pair.error();
+            const pairError = pair ? pair.error() : '';
             if (pairError !== '') {
                 $error.text(pairError);
                 return;
             }
             let payload: any = null;
-            const raw = String($payload.val() || '').trim();
-            if (raw !== '') {
+            const raw = String($payload.val() || '');
+            if (raw.trim() !== '') {
                 try {
                     payload = JSON.parse(raw);
                 } catch {
-                    $error.text(__('aaxis.ontology.flow_editor.debug_payload_invalid'));
-                    return;
+                    if (!isMessageQueue) {
+                        $error.text(__('aaxis.ontology.flow_editor.debug_payload_invalid'));
+                        return;
+                    }
+                    payload = raw; // a message body need not be JSON
                 }
+            } else if (isMessageQueue) {
+                payload = '';
             }
-            const input = pair.merge({payload});
+            const input = pair ? pair.merge({payload}) : {payload};
             dialog.close();
             run(input);
         });
@@ -7672,6 +8138,8 @@ class OntologyFlowEditorComponent extends BaseComponent {
             autoClose: null
         };
         this.syncDebugButtons();
+        // The trigger breakpoints pause while a session is open (a real run meanwhile just runs).
+        this.syncTriggerArms();
         if (mode === 'run') {
             // Run Now: the sidebar only appears when the run FINISHES (see runFullSession).
             this.runFullSession();
@@ -8234,6 +8702,14 @@ class OntologyFlowEditorComponent extends BaseComponent {
         this.syncDebugButtons();
         // The viewport regained the sidebar's width — the clamp keeps the toolbox consistent.
         this.clampToolboxIntoView();
+        // A run caught meanwhile is debugged now; otherwise the trigger breakpoints re-arm.
+        const pending = this.pendingCapture;
+        this.pendingCapture = null;
+        if (pending && !this.disposed) {
+            this.debugCaughtRun(pending);
+        } else {
+            this.syncTriggerArms();
+        }
     }
 
     /**
@@ -8443,6 +8919,19 @@ class OntologyFlowEditorComponent extends BaseComponent {
         return this.catalogPhpClasses;
     }
 
+    /** The queues + topics of the Message Queue trigger / Queue Message step. Same caching contract as {@see entityCatalog}. */
+    private mqCatalog(): Promise<MqCatalog> {
+        this.catalogMq ??= fetch(routing.generate('aaxis_ontology_flow_mq_catalog'), {credentials: 'same-origin'})
+            .then(r => r.json())
+            .then((data: Partial<MqCatalog>) => ({queues: data.queues || [], topics: data.topics || []}))
+            .catch((err: any) => {
+                this.catalogMq = null;
+                throw err;
+            });
+
+        return this.catalogMq;
+    }
+
     /** One class's public methods + parameter shapes (cached per class). */
     private phpMethods(className: string): Promise<Array<{name: string; params: Array<{name: string; type: string; required: boolean}>}>> {
         this.phpMethodsCache[className] ??= fetch(
@@ -8475,6 +8964,15 @@ class OntologyFlowEditorComponent extends BaseComponent {
         if (this.disposed) {
             return;
         }
+        // Leaving the editor: its trigger breakpoints stop catching real runs.
+        if (this.armTimer !== null) {
+            window.clearInterval(this.armTimer);
+            this.armTimer = null;
+        }
+        this.armTokens.forEach((token, flowId) => {
+            apiFetch(routing.generate('aaxis_ontology_flow_debug_disarm', {id: flowId}), 'POST', {token}, true).catch(() => undefined);
+        });
+        this.armTokens.clear();
         this.$el.off('.aaxisFlowEditor');
         $(document).off('.aaxisFlowClipboard');
         if (this.ghostDrag) {

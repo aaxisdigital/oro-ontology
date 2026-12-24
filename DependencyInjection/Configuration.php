@@ -91,7 +91,8 @@ class Configuration implements ConfigurationInterface
             // stored flows — the editor still needs their metadata, see editor.html.twig).
             'flow_element_cron' => ['type' => 'boolean', 'value' => true],
             'flow_element_endpoint' => ['type' => 'boolean', 'value' => true],
-            'flow_element_entity_change' => ['type' => 'boolean', 'value' => false],
+            'flow_element_entity_change' => ['type' => 'boolean', 'value' => true],
+            'flow_element_message_queue' => ['type' => 'boolean', 'value' => true],
             'flow_element_subflow' => ['type' => 'boolean', 'value' => true],
             'flow_element_choice' => ['type' => 'boolean', 'value' => true],
             'flow_element_sub_flow' => ['type' => 'boolean', 'value' => true],
@@ -102,6 +103,7 @@ class Configuration implements ConfigurationInterface
             'flow_element_entity_write' => ['type' => 'boolean', 'value' => true],
             'flow_element_invoke' => ['type' => 'boolean', 'value' => true],
             'flow_element_sql_query' => ['type' => 'boolean', 'value' => true],
+            'flow_element_queue_message' => ['type' => 'boolean', 'value' => true],
             'flow_element_invoke_php' => ['type' => 'boolean', 'value' => true],
             'flow_element_file_read' => ['type' => 'boolean', 'value' => true],
             'flow_element_file_write' => ['type' => 'boolean', 'value' => true],
@@ -110,7 +112,7 @@ class Configuration implements ConfigurationInterface
             'flow_element_file_rename' => ['type' => 'boolean', 'value' => true],
             'flow_element_logger' => ['type' => 'boolean', 'value' => true],
             'flow_element_event' => ['type' => 'boolean', 'value' => true],
-            'flow_element_email' => ['type' => 'boolean', 'value' => false],
+            'flow_element_email' => ['type' => 'boolean', 'value' => true],
             'flow_element_ms_teams' => ['type' => 'boolean', 'value' => true],
         ]);
 

@@ -200,6 +200,15 @@ class ScheduledFlowRunnerTest extends TestCase
         ], $this->runner->runDue($this->now));
     }
 
+    public function testARunATriggerBreakpointCaughtIsReportedAsDebugging(): void
+    {
+        $this->withFlows([self::flow('Caught', ['expression' => '* * * * *'])]);
+        $this->executor->method('execute')->willThrowException(new \Aaxis\Bundle\OntologyBundle\Exception\FlowDebugTrapped('Caught'));
+        $this->logger->expects(self::never())->method('error');
+
+        self::assertSame([['flow' => 'Caught', 'status' => 'debugging']], $this->runner->runDue($this->now));
+    }
+
     public function testTheDebugSweepIsOffWithoutATimeout(): void
     {
         $this->config->method('get')->with('aaxis_ontology.flow_debug_timeout_minutes')->willReturn(null);

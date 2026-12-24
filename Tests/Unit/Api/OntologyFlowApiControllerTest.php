@@ -449,6 +449,18 @@ class OntologyFlowApiControllerTest extends TestCase
         self::assertSame(['id' => 9], self::decode($response));
     }
 
+    public function testACallATriggerBreakpointCaughtIsAcceptedForTheDebugger(): void
+    {
+        $this->runner->method('match')->willReturn($this->match(['public' => true]));
+        $this->runner->method('run')->willThrowException(new \Aaxis\Bundle\OntologyBundle\Exception\FlowDebugTrapped('Hook'));
+        $this->runner->expects(self::never())->method('respond');
+
+        $response = $this->controller->endpointAction($this->request(), 'x');
+
+        self::assertSame(202, $response->getStatusCode());
+        self::assertSame(['success' => true, 'debugging' => true, 'message' => 'The run of flow "Hook" was handed to the debugger.'], self::decode($response));
+    }
+
     public function testAStepFailureNamesTheFailingStep(): void
     {
         $this->runner->method('match')->willReturn($this->match(['public' => true]));

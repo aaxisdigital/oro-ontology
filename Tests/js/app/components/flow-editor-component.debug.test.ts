@@ -223,7 +223,7 @@ describe('OntologyFlowEditorComponent — entity-change debug input', () => {
         expect(sentTo(spy, 'aaxis_ontology_flow_debug')[0].input).toEqual({payload: {id: 3}, system: 'crm', entity: 'order'});
     });
 
-    it('requires a system and entity, sends a null payload when left empty, and can be cancelled', async () => {
+    it('requires a system and entity, starts from the change\'s shape, and can be cancelled', async () => {
         const spy = mockFetch({aaxis_ontology_flow_debug_step: tick()});
         const flow = changeFlow();
         flow.design.steps[0].config = {enabled: true};
@@ -233,6 +233,7 @@ describe('OntologyFlowEditorComponent — entity-change debug input', () => {
         root(editor).find('[data-role="debug-step"]').trigger('click');
         await flush();
         let dialog = FlowDialog.last();
+        expect(JSON.parse(String(dialog.$content.find('textarea').val()))).toEqual({operation: 'update', before: {id: 1}, after: {id: 1}, changed: []});
         dialog.$content.find('.btn-primary').trigger('click');
         expect(dialog.$content.find('.aaxis-flow-editor__settings-error').text()).toBe(KEY('config_system_entity_required'));
         dialog.$content.find('.btn').not('.btn-primary').trigger('click');
@@ -242,11 +243,51 @@ describe('OntologyFlowEditorComponent — entity-change debug input', () => {
         root(editor).find('[data-role="debug-step"]').trigger('click');
         await flush();
         dialog = FlowDialog.last();
-        field('config_system_label').val('erp').trigger('change');
-        field('config_entity_label').val('item');
+        // Only the internal systems are offered.
+        expect(field('config_system_label').find('option').map((_i: number, o: HTMLOptionElement) => o.value).get()).toEqual(['', 'crm']);
+        field('config_system_label').val('crm').trigger('change');
+        field('config_entity_label').val('customer');
+        dialog.$content.find('textarea').val('');
         dialog.$content.find('.btn-primary').trigger('click');
         await flush();
-        expect(sentTo(spy, 'aaxis_ontology_flow_debug_step')[0].input).toEqual({payload: null, system: 'erp', entity: 'item'});
+        expect(sentTo(spy, 'aaxis_ontology_flow_debug_step')[0].input).toEqual({payload: null, system: 'crm', entity: 'customer'});
+    });
+});
+
+describe('OntologyFlowEditorComponent — message debug input', () => {
+    useFlowEditorEnv(FlowEditorComponent);
+
+    const messageFlow = (): any => flowRecord(6, 'M', [st('t', 'message_queue', 'inbox', 0, 0, {enabled: true, topic: 'shop.order_created', destination: 'order'})]);
+
+    it('asks for the message body: JSON is decoded, anything else goes as text', async () => {
+        const spy = mockFetch({aaxis_ontology_flow_debug: {body: {success: true, output: {}}}});
+        const editor = createEditor({flow: messageFlow()});
+        await flush();
+
+        root(editor).find('[data-role="debug"]').trigger('click');
+        await flush();
+        const dialog = FlowDialog.last();
+        expect(dialog.$content.find('select').length).toBe(0); // no system / entity to pick
+        expect(dialog.$content.text()).toContain(KEY('debug_event_hint'));
+        dialog.$content.find('textarea').val('{"id": 7}');
+        dialog.$content.find('.btn-primary').trigger('click');
+        await flush();
+        expect(dialog.closed).toBe(true);
+        expect(sentTo(spy, 'aaxis_ontology_flow_debug')[0].input).toEqual({payload: {id: 7}});
+    });
+
+    it('sends a body that is not JSON as text', async () => {
+        const spy = mockFetch({aaxis_ontology_flow_debug: {body: {success: true, output: {}}}});
+        const editor = createEditor({flow: messageFlow()});
+        await flush();
+
+        root(editor).find('[data-role="debug"]').trigger('click');
+        await flush();
+        const dialog = FlowDialog.last();
+        dialog.$content.find('textarea').val('order 7 shipped');
+        dialog.$content.find('.btn-primary').trigger('click');
+        await flush();
+        expect(sentTo(spy, 'aaxis_ontology_flow_debug')[0].input).toEqual({payload: 'order 7 shipped'});
     });
 });
 

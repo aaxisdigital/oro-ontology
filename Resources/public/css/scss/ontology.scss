@@ -904,7 +904,11 @@
         font-family: monospace;
     }
 
-    &__switch {
+    // Two classes, to out-rank `.aaxis-flow-editor__switch { position: relative }` (the label
+    // must be its hidden checkbox's containing block — the blank-popup fix), which comes later:
+    // with one class each, the switch fell back into the flow, BELOW the input. Absolute is a
+    // containing block for the checkbox too.
+    .aaxis-dwl-input__switch {
         position: absolute;
         top: 50%;
         left: 10px;
@@ -2630,6 +2634,24 @@
     &__switch-text {
         font-size: 13px;
         color: #2b3a4a;
+    }
+
+    // Entity Change trigger: the Create / Update / Delete switches, on the inputs' line.
+    &__operations {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 6px 18px;
+        min-height: 36px;
+
+        .aaxis-flow-editor__switch {
+            gap: 6px;
+        }
+    }
+
+    // Message Queue trigger / Queue Message: the topic input (+ its suggestions) takes the column.
+    &__mq-topic input {
+        width: 100%;
     }
 
     // The canvas area: a non-scrolling wrapper (anchors the viewport-pinned toolbox), the scroll

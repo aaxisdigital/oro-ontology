@@ -10,6 +10,7 @@ use Aaxis\Bundle\OntologyBundle\Entity\OntologyEntity;
 use Aaxis\Bundle\OntologyBundle\Entity\OntologyFlow;
 use Aaxis\Bundle\OntologyBundle\Async\Topic\OntologyHttpRequestTopic;
 use Aaxis\Bundle\OntologyBundle\Exception\ConnectorRequestFailure;
+use Aaxis\Bundle\OntologyBundle\Exception\FlowDebugTrapped;
 use Aaxis\Bundle\OntologyBundle\Exception\FlowExecutionFailure;
 use Aaxis\Bundle\OntologyBundle\Exception\FlowStepFailure;
 use Aaxis\Bundle\OntologyBundle\Exception\InnerFlowFailure;
@@ -25,7 +26,13 @@ use Psr\Log\LoggerInterface;
  * accumulates an output context keyed by the steps' destinations, which the editor shows as JSON.
  *
  * Per-type behaviour (grows as step types gain execution semantics):
- *  - entity_change trigger: seeds the context with the payload the user provided (`payload` key);
+ *  - entity_change / message_queue triggers: seed the trigger's variable (`destination`, default
+ *    `payload`) with the event — the change `{operation, before, after, changed}` or the message
+ *    body — queued by the Entity Change listener / the Message extension, or typed for a debug run;
+ *  - email: one email through Oro's mailer ({@see FlowEmailSender}) — to / cc / bcc / subject /
+ *    body each plain text or DWL;
+ *  - queue_message: one Oro MQ message (topic, optional queue, DWL payload) via
+ *    {@see FlowQueueMessageSender}, carrying the flow chain ({@see FlowRunChain}, the loop guard);
  *  - choice: evaluates its DWL expression against the context — truthy continues on the GREEN
  *    output (port 0), falsy on the RED one (port 1; optional — no link just ends the flow). The
  *    verdict is recorded in the context under the reserved `choiceResults` key (step id => bool),
@@ -93,11 +100,17 @@ class FlowDebugExecutor
     /** The step types with execution semantics (triggers and placeholders are no-ops). */
     private const array EXECUTABLE_STEP_TYPES = [
         'dwl_transform', 'entity_read', 'entity_write', 'invoke', 'sql_query', 'sub_flow', 'foreach', 'logger',
-        'event', 'ms_teams', 'invoke_php', 'file_read', 'file_write', 'file_list', 'file_delete', 'file_rename',
+        'event', 'ms_teams', 'email', 'invoke_php', 'queue_message', 'file_read', 'file_write', 'file_list', 'file_delete', 'file_rename',
     ];
 
     /** The executable types WITHOUT a destination: they act on the context or the outside world. */
-    private const array DESTINATIONLESS_STEP_TYPES = ['sub_flow', 'foreach', 'logger', 'event', 'ms_teams'];
+    private const array DESTINATIONLESS_STEP_TYPES = ['sub_flow', 'foreach', 'logger', 'event', 'ms_teams', 'email', 'queue_message'];
+
+    /** The Email step's address fields (text or DWL): comma / semicolon separated, or a DWL list. */
+    private const array EMAIL_ADDRESS_FIELDS = ['to', 'cc', 'bcc'];
+
+    /** The triggers that seed their variable (`destination`, default payload) with the event. */
+    private const array EVENT_TRIGGERS = ['entity_change', 'message_queue'];
 
     private const string STEP_DETAIL = 'Step "%s": %s';
     private const string NOT_CONFIGURED = 'Step "%s" is not configured.';
@@ -121,6 +134,10 @@ class FlowDebugExecutor
         private readonly OntologyFlowEventEmitter $flowEvents,
         private readonly RestConnectorClient $rest,
         private readonly MessageProducerInterface $producer,
+        private readonly ?FlowQueueMessageSender $messages = null,
+        private readonly FlowRunChain $chain = new FlowRunChain(),
+        private readonly ?FlowEmailSender $emails = null,
+        private readonly ?FlowDebugTrap $debugTrap = null,
     ) {
     }
 
@@ -338,12 +355,16 @@ class FlowDebugExecutor
         // validated as a whole when the run started, and the flow row's running-state stamps
         // belong to the outer run (stamping last_finished here would mark the flow idle mid-run).
         $isInner = isset($runInfo['inner']);
+        $this->trapForDebugger($flow, $input, $runInfo, $isInner);
         if (!$isInner) {
             $this->assertRunnable($steps);
         }
         $order = $this->executionOrder($steps, $links);
         if (!$isInner) {
             $this->touchLastExecuted($flow);
+            // What the run causes (an entity written, a message sent) carries the flow on: the
+            // Entity Change / Message Queue triggers never start a flow that is part of the chain.
+            $this->chain->enter($flow?->getId());
         }
 
         // One uuid identifies the WHOLE execution: every writer stamps its upsert with it (all
@@ -395,6 +416,7 @@ class FlowDebugExecutor
             // or the flow would be blocked from ever being scheduled again.
             if (!$isInner) {
                 $this->touchLastFinished($flow);
+                $this->chain->leave($flow?->getId());
             }
             $this->canvasSteps = $outerCanvas;
         }
@@ -403,6 +425,31 @@ class FlowDebugExecutor
         }
 
         return $context;
+    }
+
+    /**
+     * A TRIGGER BREAKPOINT: a real run (schedule, endpoint, entity change, message) of a flow
+     * whose trigger an open editor armed does not execute — {@see FlowDebugTrap} keeps its input
+     * for that editor, which debugs it. The flow is stamped as having run (so a schedule is not
+     * due again at once) and the caller gets {@see FlowDebugTrapped}.
+     *
+     * @param array<string, mixed> $input
+     * @param array<string, mixed> $runInfo
+     *
+     * @throws FlowDebugTrapped
+     */
+    private function trapForDebugger(?OntologyFlow $flow, array $input, array $runInfo, bool $isInner): void
+    {
+        $trigger = (string) ($runInfo['trigger'] ?? '');
+        if ($this->debugTrap === null || $isInner || $flow?->getId() === null
+            || !\in_array($trigger, FlowDebugTrap::REAL_TRIGGERS, true)
+            || !$this->debugTrap->claim((int) $flow->getId(), $trigger, $input)) {
+            return;
+        }
+        $this->touchLastExecuted($flow);
+        $this->touchLastFinished($flow);
+
+        throw new FlowDebugTrapped((string) $flow->getName());
     }
 
     /**
@@ -1370,8 +1417,10 @@ class FlowDebugExecutor
     private function initialContext(array $trigger, array $input, string $executionUuid): array
     {
         $context = ['flowUuid' => $executionUuid];
-        if ($trigger['type'] === 'entity_change' && \array_key_exists('payload', $input)) {
-            $context['payload'] = $input['payload'];
+        // Entity Change / Message Queue: the event (the change, the message body) under the trigger's
+        // variable — `payload` unless the trigger names another.
+        if (\in_array($trigger['type'], self::EVENT_TRIGGERS, true) && \array_key_exists('payload', $input)) {
+            $context[self::triggerVariable($trigger)] = $input['payload'];
         }
         // An Endpoint-triggered run sees its HTTP request as variables: every {param} captured
         // from the path under its own name (the validator forbids reserved names there), the
@@ -1397,6 +1446,20 @@ class FlowDebugExecutor
         }
 
         return $context;
+    }
+
+    /**
+     * The variable an Entity Change / Message Queue trigger loads its event into: the trigger's
+     * `destination`, `payload` when it names none.
+     *
+     * @param array<string, mixed> $trigger
+     */
+    private static function triggerVariable(array $trigger): string
+    {
+        $config = \is_array($trigger['config'] ?? null) ? $trigger['config'] : [];
+        $variable = \is_string($config['destination'] ?? null) ? trim($config['destination']) : '';
+
+        return $variable !== '' ? $variable : 'payload';
     }
 
     /**
@@ -1489,11 +1552,134 @@ class FlowDebugExecutor
         } elseif ($step['type'] === 'invoke') {
             // An ASYNC HTTP Request: queued for the HTTP-request consumer, response discarded.
             $this->queueRestRequest($step['name'], $config, $context, $flow, $executionUuid);
+        } elseif ($step['type'] === 'queue_message') {
+            // Queue Message: one message on the Oro message queue; the flow continues at once.
+            $this->queueMessage($step['name'], $config, $context);
+        } elseif ($step['type'] === 'email') {
+            // Email: one message through Oro's mailer; the flow continues once it is sent.
+            $this->sendEmail($step['name'], $config, $context);
         } else {
             // MS Teams fires the configured Power Automate webhook with the current payload as a
             // Teams message and the flow simply continues.
             $this->msTeamsNotify($step['name'], $config, $context);
         }
+    }
+
+    /**
+     * Queue Message: the payload expression's result as the body (an object or a list as JSON, a
+     * scalar as text) of ONE message on the topic — on the configured queue, or where Oro routes
+     * the topic when the step names none.
+     *
+     * @param array<string, mixed> $config
+     * @param array<string, mixed> $context
+     */
+    private function queueMessage(string $stepName, array $config, array $context): void
+    {
+        $topic = trim((string) ($config['topic'] ?? ''));
+        $expression = trim((string) ($config['payload'] ?? ''));
+        if ($topic === '' || $expression === '') {
+            throw new FlowExecutionFailure(sprintf(self::NOT_CONFIGURED, $stepName));
+        }
+        if ($this->messages === null) {
+            throw new FlowExecutionFailure(sprintf(self::STEP_DETAIL, $stepName, 'the message queue is not available.'));
+        }
+        $body = $this->transformForStep($stepName, $expression, $context);
+        if (\is_object($body)) {
+            $body = json_decode((string) json_encode($body), true);
+        }
+        try {
+            $this->messages->send((string) ($config['queue'] ?? ''), $topic, $body);
+        } catch (\Throwable $e) {
+            throw new FlowExecutionFailure(sprintf(self::STEP_DETAIL, $stepName, 'the message could not be sent: ' . $e->getMessage()), 0, $e);
+        }
+    }
+
+    /**
+     * Email: To / Cc / Bcc are addresses separated by commas or semicolons — or, as DWL, a list
+     * of them (or one such text); Subject and Body are text, or DWL whose result is the text
+     * (anything but a string as JSON). A To that resolves to no address fails the step.
+     *
+     * @param array<string, mixed> $config
+     * @param array<string, mixed> $context
+     */
+    private function sendEmail(string $stepName, array $config, array $context): void
+    {
+        if (trim((string) ($config['to'] ?? '')) === '' || trim((string) ($config['subject'] ?? '')) === '') {
+            throw new FlowExecutionFailure(sprintf(self::NOT_CONFIGURED, $stepName));
+        }
+        if ($this->emails === null) {
+            throw new FlowExecutionFailure(sprintf(self::STEP_DETAIL, $stepName, 'sending email is not available.'));
+        }
+        $recipients = [];
+        foreach (self::EMAIL_ADDRESS_FIELDS as $field) {
+            $recipients[$field] = $this->emailAddresses($stepName, $config, $field, $context);
+        }
+        if ($recipients['to'] === []) {
+            throw new FlowExecutionFailure(sprintf(self::STEP_DETAIL, $stepName, 'the email has no recipient ("To" is empty).'));
+        }
+        try {
+            $this->emails->send(
+                $recipients['to'],
+                $recipients['cc'],
+                $recipients['bcc'],
+                $this->emailText($stepName, $config, 'subject', $context),
+                $this->emailText($stepName, $config, 'body', $context)
+            );
+        } catch (FlowExecutionFailure $e) {
+            throw $e;
+        } catch (\Throwable $e) {
+            throw new FlowExecutionFailure(sprintf(self::STEP_DETAIL, $stepName, 'the email could not be sent: ' . $e->getMessage()), 0, $e);
+        }
+    }
+
+    /**
+     * @param array<string, mixed> $config
+     * @param array<string, mixed> $context
+     *
+     * @return list<string>
+     */
+    private function emailAddresses(string $stepName, array $config, string $field, array $context): array
+    {
+        $raw = trim((string) ($config[$field] ?? ''));
+        if ($raw === '') {
+            return [];
+        }
+        $value = ($config[$field . '_dwl'] ?? false) === true ? $this->transformForStep($stepName, $raw, $context) : $raw;
+        $parts = [];
+        foreach (\is_array($value) ? $value : [$value] as $item) {
+            if ($item === null) {
+                continue;
+            }
+            if (!\is_string($item)) {
+                throw new FlowExecutionFailure(sprintf(self::STEP_DETAIL, $stepName, sprintf('"%s" must be email addresses, got %s.', ucfirst($field), get_debug_type($item))));
+            }
+            foreach (preg_split('/[,;\n]+/', $item) ?: [] as $address) {
+                if (trim($address) !== '') {
+                    $parts[] = trim($address);
+                }
+            }
+        }
+
+        return array_values(array_unique($parts));
+    }
+
+    /**
+     * @param array<string, mixed> $config
+     * @param array<string, mixed> $context
+     */
+    private function emailText(string $stepName, array $config, string $field, array $context): string
+    {
+        $raw = (string) ($config[$field] ?? '');
+        if (trim($raw) === '' || ($config[$field . '_dwl'] ?? false) !== true) {
+            return $raw;
+        }
+        $result = $this->transformForStep($stepName, trim($raw), $context);
+
+        return match (true) {
+            \is_string($result) => $result,
+            $result === null => '',
+            default => (string) json_encode($result, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE),
+        };
     }
 
     /**

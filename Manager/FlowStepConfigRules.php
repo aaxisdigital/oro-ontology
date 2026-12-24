@@ -32,6 +32,9 @@ final class FlowStepConfigRules
         'body', 'headers', 'queryparams', 'oauthapplication', 'flowuuid', 'flow-uuid', 'choiceresults', 'payload',
     ];
 
+    /** What an Entity Change trigger can listen to (all three when the config names none). */
+    public const array ENTITY_OPERATIONS = ['create', 'update', 'delete'];
+
     /** A foreach item must not shadow the injected `index` or a reserved context name. */
     private const array RESERVED_LOOP_ITEMS = ['index', 'flowuuid', 'flow-uuid', 'choiceresults'];
 
@@ -45,6 +48,7 @@ final class FlowStepConfigRules
         return self::boolOk($config, 'log_event') && match ($type) {
             'cron' => self::scheduleOk($config),
             'entity_change' => self::entityChangeOk($config),
+            'message_queue' => self::messageQueueOk($config),
             // The remaining triggers carry only the enabled flag (bool when set; a missing flag
             // reads as DISABLED at evaluation, not as invalid — old flows stay green).
             'subflow' => self::boolOk($config, 'enabled'),
@@ -79,6 +83,14 @@ final class FlowStepConfigRules
             // "Event": the value emitted as a log-message flow event (DWL-capable via toggle).
             'event' => self::filled($config, 'value') && self::boolOk($config, 'value_dwl'),
             'ms_teams' => self::msTeamsOk($config),
+            // "Email": To and Subject (Cc, Bcc, Body optional), each text or DWL via its toggle.
+            'email' => self::filled($config, 'to') && self::filled($config, 'subject')
+                && self::optionalString($config, 'cc') && self::optionalString($config, 'bcc') && self::optionalString($config, 'body')
+                && self::boolOk($config, 'to_dwl') && self::boolOk($config, 'cc_dwl') && self::boolOk($config, 'bcc_dwl')
+                && self::boolOk($config, 'subject_dwl') && self::boolOk($config, 'body_dwl'),
+            // "Queue Message": a topic, the always-DWL payload, optionally a queue.
+            'queue_message' => self::filled($config, 'topic') && self::filled($config, 'payload')
+                && self::optionalString($config, 'queue'),
             'sql_query' => self::sqlQueryOk($config),
             default => true,
         };
@@ -256,10 +268,53 @@ final class FlowStepConfigRules
         });
     }
 
+    /**
+     * Entity Change trigger: the system + entity (an internal one — checked when the trigger is
+     * served), which operations fire it (absent = all) and the variable the change lands in
+     * (absent = payload).
+     */
     private static function entityChangeOk(array $config): bool
     {
         return self::boolOk($config, 'enabled')
-            && (self::onlyEnabled($config) || (self::filled($config, 'system') && self::filled($config, 'entity')));
+            && (self::onlyEnabled($config) || (self::filled($config, 'system') && self::filled($config, 'entity')
+                && self::operationsOk($config) && self::triggerVariableOk($config)));
+    }
+
+    /** Message Queue trigger: the topic (the message key), optionally a queue, the variable (absent = payload). */
+    private static function messageQueueOk(array $config): bool
+    {
+        return self::boolOk($config, 'enabled')
+            && (self::onlyEnabled($config) || (self::filled($config, 'topic') && self::optionalString($config, 'queue')
+                && self::triggerVariableOk($config)));
+    }
+
+    /** `operations`: absent, or a non-empty list of distinct {@see ENTITY_OPERATIONS}. */
+    private static function operationsOk(array $config): bool
+    {
+        if (!isset($config['operations'])) {
+            return true;
+        }
+        $operations = $config['operations'];
+
+        return \is_array($operations) && $operations !== [] && array_is_list($operations)
+            && array_diff($operations, self::ENTITY_OPERATIONS) === []
+            && \count(array_unique($operations)) === \count($operations);
+    }
+
+    /** A trigger's variable (`destination`): absent, or a DWL identifier that is not reserved. */
+    private static function triggerVariableOk(array $config): bool
+    {
+        if (!isset($config['destination'])) {
+            return true;
+        }
+
+        return \is_string($config['destination']) && preg_match('/^[A-Za-z_]\w*$/', trim($config['destination'])) === 1
+            && !\in_array(strtolower(trim($config['destination'])), self::RESERVED_DESTINATIONS, true);
+    }
+
+    private static function optionalString(array $config, string $key): bool
+    {
+        return !isset($config[$key]) || \is_string($config[$key]);
     }
 
     /**

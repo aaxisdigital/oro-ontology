@@ -280,6 +280,12 @@ system_configuration:
             options:
                 label: aaxis.ontology.config.flow_elements.entity_change.label
                 required: false
+        aaxis_ontology.flow_element_message_queue:
+            data_type: boolean
+            type: Oro\Bundle\ConfigBundle\Form\Type\ConfigCheckbox
+            options:
+                label: aaxis.ontology.config.flow_elements.message_queue.label
+                required: false
         aaxis_ontology.flow_element_subflow:
             data_type: boolean
             type: Oro\Bundle\ConfigBundle\Form\Type\ConfigCheckbox
@@ -339,6 +345,12 @@ system_configuration:
             type: Oro\Bundle\ConfigBundle\Form\Type\ConfigCheckbox
             options:
                 label: aaxis.ontology.config.flow_elements.sql_query.label
+                required: false
+        aaxis_ontology.flow_element_queue_message:
+            data_type: boolean
+            type: Oro\Bundle\ConfigBundle\Form\Type\ConfigCheckbox
+            options:
+                label: aaxis.ontology.config.flow_elements.queue_message.label
                 required: false
         aaxis_ontology.flow_element_invoke_php:
             data_type: boolean
@@ -470,6 +482,7 @@ system_configuration:
                                             - aaxis_ontology.flow_element_cron
                                             - aaxis_ontology.flow_element_endpoint
                                             - aaxis_ontology.flow_element_entity_change
+                                            - aaxis_ontology.flow_element_message_queue
                                             - aaxis_ontology.flow_element_subflow
                                             - aaxis_ontology.flow_element_choice
                                             - aaxis_ontology.flow_element_sub_flow
@@ -480,6 +493,7 @@ system_configuration:
                                             - aaxis_ontology.flow_element_entity_write
                                             - aaxis_ontology.flow_element_invoke
                                             - aaxis_ontology.flow_element_sql_query
+                                            - aaxis_ontology.flow_element_queue_message
                                             - aaxis_ontology.flow_element_invoke_php
                                             - aaxis_ontology.flow_element_file_read
                                             - aaxis_ontology.flow_element_file_write

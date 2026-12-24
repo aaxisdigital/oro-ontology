@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Aaxis\Bundle\OntologyBundle\Api;
 
+use Aaxis\Bundle\OntologyBundle\Exception\FlowDebugTrapped;
 use Aaxis\Bundle\OntologyBundle\Exception\FlowStepFailure;
 use Aaxis\Bundle\OntologyBundle\Manager\EndpointFlowRunner;
 use Oro\Bundle\ConfigBundle\Config\ConfigManager;
@@ -68,6 +69,10 @@ class OntologyFlowApiController extends AbstractController
             // The trigger's optional Response binding shapes the HTTP answer from the final
             // context: {statusCode, body}. Without one, the default {success, flowUuid, context}.
             $bound = $runner->respond($match['config'], $context);
+        } catch (FlowDebugTrapped $e) {
+            // A trigger breakpoint caught the call: the flow editor that set it debugs this run,
+            // so there is no result to answer with.
+            return new JsonResponse(['success' => true, 'debugging' => true, 'message' => $e->getMessage()], Response::HTTP_ACCEPTED);
         } catch (\RuntimeException $e) {
             return $this->flowFailed($e);
         }

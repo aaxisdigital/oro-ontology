@@ -12,6 +12,10 @@ use Aaxis\Bundle\OntologyBundle\Entity\OntologySystem;
 use Aaxis\Bundle\OntologyBundle\Manager\DatabaseQueryRunner;
 use Aaxis\Bundle\OntologyBundle\Manager\FileConnectorTransfer;
 use Aaxis\Bundle\OntologyBundle\Manager\FlowDebugExecutor;
+use Aaxis\Bundle\OntologyBundle\Manager\FlowDebugTrap;
+use Aaxis\Bundle\OntologyBundle\Manager\FlowEmailSender;
+use Aaxis\Bundle\OntologyBundle\Manager\FlowQueueMessageSender;
+use Aaxis\Bundle\OntologyBundle\Manager\FlowRunChain;
 use Aaxis\Bundle\OntologyBundle\Manager\OAuthTokenProvider;
 use Aaxis\Bundle\OntologyBundle\Manager\FlowStepValidator;
 use Aaxis\Bundle\OntologyBundle\Manager\OntologyDataApiManager;
@@ -21,7 +25,11 @@ use Aaxis\Bundle\OntologyBundle\Manager\RestConnectorClient;
 use Doctrine\Persistence\ManagerRegistry;
 use Doctrine\Persistence\ObjectManager;
 use Doctrine\Persistence\ObjectRepository;
+use Oro\Component\MessageQueue\Client\Config;
+use Oro\Component\MessageQueue\Client\DriverInterface;
+use Oro\Component\MessageQueue\Client\Message;
 use Oro\Component\MessageQueue\Client\MessageProducerInterface;
+use Oro\Component\MessageQueue\Transport\Queue;
 use PHPUnit\Framework\MockObject\MockObject;
 use PHPUnit\Framework\TestCase;
 use Psr\Log\LoggerInterface;
@@ -47,6 +55,24 @@ abstract class FlowDebugExecutorTestCase extends TestCase
     protected OntologyFlowEventEmitter&MockObject $emitter;
     protected MessageProducerInterface&MockObject $producer;
     protected FlowDebugExecutor $executor;
+
+    /** The loop guard the executor records its runs in (Queue Message stamps it on its message). */
+    protected FlowRunChain $chain;
+
+    /** @var array<int, array{0: string, 1: Message}> messages put on a NAMED queue: [transport queue, message] */
+    protected array $driven = [];
+
+    /** @var array<int, array{to: list<string>, cc: list<string>, bcc: list<string>, subject: string, body: string}> emails sent */
+    protected array $mailed = [];
+
+    /** When set, sending an email throws it. */
+    protected ?\Throwable $mailFailure = null;
+
+    /** Whether a trigger breakpoint catches the next real run; the claims it was asked: [flow id, trigger, input]. */
+    protected bool $trapArmed = false;
+
+    /** @var list<array{0: int, 1: string, 2: array<string, mixed>}> */
+    protected array $trapClaims = [];
 
     /** The OAuth token cache (aaxis_ontology.cache in the app) — real, so token reuse is exercised. */
     protected ArrayAdapter $oauthCache;
@@ -112,6 +138,29 @@ abstract class FlowDebugExecutorTestCase extends TestCase
             return array_shift($this->responses) ?? new MockResponse('{}');
         });
 
+        $driver = $this->createMock(DriverInterface::class);
+        $driver->method('getConfig')->willReturn(new Config('oro', 'default'));
+        $driver->method('createQueue')->willReturnCallback(static fn (string $name): Queue => new Queue($name));
+        $driver->method('send')->willReturnCallback(function (Queue $queue, Message $message): void {
+            $this->driven[] = [$queue->getQueueName(), $message];
+        });
+        $this->chain = new FlowRunChain();
+        $trap = $this->createMock(FlowDebugTrap::class);
+        $trap->method('claim')->willReturnCallback(function (int $flowId, string $trigger, array $input): bool {
+            $this->trapClaims[] = [$flowId, $trigger, $input];
+            $caught = $this->trapArmed;
+            $this->trapArmed = false;
+
+            return $caught;
+        });
+        $mailer = $this->createMock(FlowEmailSender::class);
+        $mailer->method('send')->willReturnCallback(function (array $to, array $cc, array $bcc, string $subject, string $body): void {
+            if ($this->mailFailure !== null) {
+                throw $this->mailFailure;
+            }
+            $this->mailed[] = compact('to', 'cc', 'bcc', 'subject', 'body');
+        });
+
         $this->executor = new FlowDebugExecutor(
             $this->dataApi,
             $this->doctrine,
@@ -124,7 +173,11 @@ abstract class FlowDebugExecutorTestCase extends TestCase
             $this->php,
             $this->emitter,
             new RestConnectorClient($http, new OAuthTokenProvider($http, $this->oauthCache = new ArrayAdapter())),
-            $this->producer
+            $this->producer,
+            new FlowQueueMessageSender($this->producer, $driver, $this->chain),
+            $this->chain,
+            $mailer,
+            $trap
         );
     }
 

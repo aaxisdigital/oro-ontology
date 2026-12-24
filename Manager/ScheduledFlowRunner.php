@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Aaxis\Bundle\OntologyBundle\Manager;
 
 use Aaxis\Bundle\OntologyBundle\Entity\OntologyFlow;
+use Aaxis\Bundle\OntologyBundle\Exception\FlowDebugTrapped;
 use Cron\CronExpression;
 use Doctrine\Persistence\ManagerRegistry;
 use Oro\Bundle\ConfigBundle\Config\ConfigManager;
@@ -88,6 +89,9 @@ class ScheduledFlowRunner
             $this->executor->execute($steps, $links, [], $flow, null, null, ['trigger' => 'schedule']);
 
             return ['flow' => $name, 'status' => 'executed'];
+        } catch (FlowDebugTrapped) {
+            // A trigger breakpoint caught it: the flow editor that set it debugs this run.
+            return ['flow' => $name, 'status' => 'debugging'];
         } catch (\Throwable $e) {
             $this->logger->error(sprintf('Scheduled flow "%s" failed: %s', $name, $e->getMessage()), ['exception' => $e]);
 

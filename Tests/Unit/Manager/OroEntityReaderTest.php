@@ -403,6 +403,43 @@ class OroEntityReaderTest extends TestCase
         self::assertSame(['since' => $since], $this->world->queries[1]['parameters']);
     }
 
+    // --- readByIdentifiers -------------------------------------------------------------------------
+
+    public function testReadByIdentifiersKeysTheRecordsByTheEntitysOwnIdentifier(): void
+    {
+        $this->world->results = [[['sku' => 'A', 'aaxis_record_id' => 7], ['sku' => 'B', 'aaxis_record_id' => 9]]];
+
+        $records = $this->reader->readByIdentifiers($this->entity('sku', ['sku']), [7, '9', 7, 12]);
+
+        // The identifier is read under its own alias and left out of the payload; ids without a
+        // record are simply absent.
+        self::assertSame(['7' => ['sku' => 'A'], '9' => ['sku' => 'B']], $records);
+        self::assertSame(
+            'SELECT e.sku AS sku, e.id AS aaxis_record_id FROM ' . InternalProduct::class . ' e WHERE e.id IN (:ids)',
+            $this->world->lastDql()
+        );
+        self::assertSame(['ids' => ['7', '9', '12']], $this->world->queries[0]['parameters']);
+    }
+
+    public function testReadByIdentifiersReadsRelationsLikeEveryOtherRead(): void
+    {
+        $this->world->results = [
+            [['sku' => 'A', 'aaxis_owner_id' => 1, 'aaxis_record_id' => 1]],
+            [['aaxis_owner_id' => 1, 'id' => 30, 'name' => 'red']],
+        ];
+
+        $records = $this->reader->readByIdentifiers($this->entity('sku', ['sku', 'variants']), [1]);
+
+        self::assertSame(['1' => ['sku' => 'A', 'variants' => [['id' => 30, 'name' => 'red']]]], $records);
+    }
+
+    public function testReadByIdentifiersRefusesACompositeIdentifier(): void
+    {
+        $this->world->metadata[InternalProduct::class]->isIdentifierComposite = true;
+
+        $this->assertUnreadable(fn () => $this->reader->readByIdentifiers($this->entity('sku', ['sku']), [1]), 'composite');
+    }
+
     // --- to-many attributes -----------------------------------------------------------------------
 
     public function testAToManyAttributeIsTheListOfRelatedRecordsInTheAttributesOrder(): void

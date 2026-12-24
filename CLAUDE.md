@@ -42,6 +42,7 @@ top-level "Aaxis" menu group). Independent of the other feature bundles.
 | `OntologyFlowEvent` | `aaxis_ontology_flow_events` | (v1_12 — REPLACED `OntologyDataEvent`/`aaxis_ontology_data_events`, dropped WITH its data) one row per flow-execution EVENT: flow_id/flow_uuid/flow_name (plain copies, NO FK — records survive flow rename/delete), `event` ∈ flow-start/flow-finish/subflow-start/subflow-finish/inner-flow-start/inner-flow-finish/flow-exception/data-upsert/log-message/step (a new kind needs the CONSUMERS RESTARTED — stale ones reject it), `datetime` TIMESTAMP(6) (microseconds — parallel consumers make insertion ids useless for ordering; the emit-time stamp is the truth; the ENTITY maps it as a STRING because Oro's global UTCDateTimeType hydrates `datetime` columns with a STRICT 'Y-m-d H:i:s' parse that rejects fractional seconds — the controller date_create()s the raw value for display, and mapping changes here need the doctrine.metadata.cache pools cleared), jsonb `payload`. Written ASYNCHRONOUSLY (topic `aaxis_ontology_flow_event` → `Async/OntologyFlowEventProcessor`, plain DBAL insert) so logging never blocks a run |
 | `OntologyDwlScript` | `aaxis_ontology_dwl_script` | (v1_16, reshaped by v1_17/v1_18 before release) a Data Playground script: owner (oro_user, CASCADE), name (unique PER OWNER), `script` text and the playground METADATA — `is_public`, `inputs` jsonb `[{entityId, name}]` (the default inputs; NOT foreign keys — gone entities are dropped by the page), `row_limit` (default MAX ROWS of the result, null = all — never a read limit). Schema in `Migrations/Schema/DwlScriptTable` (installer + v1_16) |
 | *(no entity — DBAL only)* | `aaxis_ontology_flow_runs` | (v1_14) the RUN INDEX, see "Run index" below: one row per run (PK flow_uuid), folded by the event consumer; what the Events page and the stale-debug sweep read |
+| *(no entity — DBAL only)* | `aaxis_ontology_flow_debug_arm` | (v1_25) the live TRIGGER BREAKPOINTS: one row per armed flow (PK flow_id, FK CASCADE), kept alive by the open editor's heartbeat and claimed by the next real run — see "TRIGGER BREAKPOINT" |
 
 ## Entities form: System picker (2026-11-24)
 
@@ -296,6 +297,78 @@ ABANDONED-DEBUG SWEEP reads the run index for both backends (the bucket's own ke
 `staleDebugRuns`, was removed with v1_14). NOTE for probes: in CLI the BufferedMessageProducer has buffering DISABLED —
 emits send straight to the DBAL queue (no kernel.terminate flush needed, and calling
 flushBuffer() throws).
+
+## Event triggers: Entity Change + Message Queue; Queue Message and Email (2026-12-24)
+
+Two triggers start a flow from an EVENT instead of a schedule or a call, and a step puts messages
+on the queue. Both triggers QUEUE the run (topic `aaxis_ontology_flow_trigger` →
+`Async/OntologyFlowTriggerProcessor`, the same executor as Run Now; a flow switched off, deleted
+or re-triggered since is skipped; a failed run is logged and ACKED — re-running half-written
+changes could duplicate them; runs are NOT serialized, like Endpoint runs). Their trigger seeds
+its VARIABLE (config `destination`, default `payload`; a DWL identifier, not flowUuid /
+choiceResults — `FlowStepConfigRules::triggerVariableOk`) with the event: `initialContext()`'s
+EVENT_TRIGGERS arm, also what Run Now / Debug type into their input dialog (Entity Change: the
+change, prefilled with its shape; Message Queue: the body, JSON or plain text). Which flows each trigger
+serves: `Manager/FlowTriggerWatchList` (DBAL: `type = flow AND enabled AND trigger_type = …`, the
+trigger's config; Entity Change also resolved to an ENABLED entity of an ENABLED INTERNAL system →
+`entityId` + `className`; a trigger without a topic / entity is left out), cached STATICALLY per
+process for 10s (asked on every flush and every consumed message — a flow switched on is served
+within that time; `reset()` for probes/tests).
+- **Entity Change** (`entity_change`, `entityChangeSection`): Enabled | Name, System | Entity
+  (INTERNAL systems only — `systemEntitySection(..., {internalOnly: true})`), On: Create / Update
+  / Delete switches (`operations`, absent = all three, at least one) | Variable.
+  `EventListener/EntityChangeTriggerListener` (doctrine onFlush/postFlush/onClear): onFlush
+  captures the scheduled inserts / updates / deletes (a changed to-many collection = an update of
+  its owner; subclasses of the watched class count) per object AND ontology entity, and reads
+  `before` with `OroEntityReader::readByIdentifiers` (new — keyed by the entity's own identifier,
+  chunked 1000) while the DB still holds it; postFlush reads `after` (inserts get their id there)
+  and sends `{operation: create|update|delete, before, after, changed}` per listening flow —
+  records as the entity reads them (switched-on attributes, relations as related records), null
+  for a create's before / a delete's after, `changed` = the attributes whose JSON differs; an
+  update that changes none of them sends NOTHING. Every failure is logged and swallowed: the
+  user's flush must never break. A ROLLED-BACK flush triggers nothing — Oro's BufferedMessageProducer
+  holds messages while a DB transaction is open (DbalTransactionWatcher) and drops them on
+  rollback. Bulk writes of a watched entity read twice per flush and queue one run per change.
+- **Message Queue** (`message_queue`, `messageQueueSection`; named "Message" / `message` until
+  2026-12-24, before anything stored it): Enabled | Name, Queue (Any queue, or one of
+  the app's) | Topic (= the message key; a datalist of every known topic, any text accepted) |
+  Variable. `Async/MessageQueueTriggerExtension` (consumption extension, priority 100 — AFTER Oro's
+  processor router at 128) looks at EVERY consumed message: topic (case-insensitive) + queue
+  (client `default` or transport `oro.default`) → queues a run per watching flow with the body
+  (JSON decoded, else the text). The message itself still goes to its own processor; one NOBODY
+  processes is ACKED by the extension (Oro's router names `oro_message_queue.client.noop_message_processor`,
+  whose status is REQUEUE for ever in prod and THROW in dev — `noop_status`). Redelivered
+  messages do not trigger again. Oro still logs its "Message processor for … was not found"
+  warning for such topics.
+- **Queue Message** (`queue_message`, `queueMessageSection`, before Invoke PHP; "Send Message" / `send_message` until 2026-12-24): Name, Queue (default
+  "Where Oro routes the topic") | Topic, the always-DWL Payload (DWL_FIELDS, no toggle).
+  `Manager/FlowQueueMessageSender`: no queue → the app's producer (Oro routes the topic: its
+  processors' queue, `default` for an unknown one); a queue → `DriverInterface::send` on that
+  transport queue (`default` → `oro.default`, a name already carrying the prefix kept), with the
+  topic + queue properties set like the router does. An object / list payload goes as JSON, a
+  scalar as text. ⚠️ A topic nothing processes (and no Message Queue trigger watches) stays in the
+  queue for ever in prod — Oro's own behaviour.
+- **LOOP GUARD** (`Manager/FlowRunChain`, one shared service): the executor `enter()`s every
+  non-inner run's flow id (and `leave()`s in its finally), the trigger processor `inherit()`s the
+  chain the event came with; what a run causes carries `current()` on — the listener puts it in
+  the trigger message, Queue Message stamps it as the message property `aaxis_ontology.flow_chain`,
+  and `Async/FlowChainProducerMiddleware` (tag `oro_message_queue.middleware`) stamps every other
+  message sent meanwhile (at send time: in the consumers at once, in a web request only when the
+  buffer flushes — after the run, so those leave unstamped). A flow already in the chain is not
+  triggered again, and a chain of 10 triggers nothing (`FlowRunChain::allows`). So a flow that
+  writes the entity it listens to, or sends the message it watches, runs once per outside event.
+- The editor's Queue / Topic suggestions: `aaxis_ontology_flow_mq_catalog` (GET, exposed,
+  flow-view ACL; `Manager/MessageQueueCatalog` over Oro's TopicRegistry + TopicMetaRegistry +
+  DestinationMetaRegistry) → `{queues: [{name, transport}], topics: [{name, queues,
+  description}]}`, cached like the other catalogs (`mqCatalog()`).
+- DEPLOY: new listener / extension / middleware / processor → container rebuild (dev does it on
+  the next request) + `fos:js-routing:dump` + RESTART THE CONSUMERS. Verified on braskem7
+  (2026-12-24): two temporary Message Queue flows on the live consumers — A ran once ("A got 1"), its
+  re-send to its own topic did NOT start it again and was ACKED (nothing left in the queue), its
+  message to queue `default` started B ("B got 1 from A"); Entity Change through a real flush of
+  a temporary internal entity over `OntologyDwlScript` (rolled back): create / update (`changed:
+  [name]`) / delete sent, an update of an unread field sent nothing, the owner arrived as the
+  related User without password/salt, and the processor ran the flow on each.
 
 ## Flow concurrency (one instance at a time)
 
@@ -986,14 +1059,14 @@ subflow; a step TYPE, distinct from the flow TYPE 'subflow' and from the "Call S
 `sub_flow`) · Flow Control: Choice (an "if")/Call Subflow (`sub_flow`)/Foreach Loop
 (`foreach`, IMPLEMENTED — see the step docs)/Inner Flow (`inner_flow`, a CONTAINER — see the
 step docs) · Operations: DWL transform/Entity
-Read/Entity Write/HTTP Request/SQL Query/Invoke PHP (`invoke_php`, IMPLEMENTED — see the step
-docs) · File Operations:
-Read File/Write File/List Folder/Delete/Rename · Notification: Logger + Event + MS Teams
-(`logger`, `event`, `ms_teams` — IMPLEMENTED, see the step docs) /Email (`email` — the LAST
-PLACEHOLDER: toolbox tile + name-only settings, valid with any config, no-op at runtime)) is the step
-palette. Element VISIBILITY is System Configuration (Aaxis Ontology → Flow Elements: one
-`flow_element_<type>` boolean per toolbox item — defaults ALL ON except entity_change, email and
-event). Hidden elements are still RENDERED with the `[hidden]` attribute (an explicit
+Read/Entity Write/HTTP Request/SQL Query/Queue Message (`queue_message`)/Invoke PHP
+(`invoke_php`, IMPLEMENTED — see the step docs) · File Operations:
+Read File/Write File/List Folder/Delete/Rename · Notification: Logger + Event + Email + MS Teams
+(`logger`, `event`, `email`, `ms_teams` — all IMPLEMENTED, see the step docs; no placeholder
+types are left)) is the step palette; the Triggers are Schedule / Endpoint / Entity change /
+Message Queue / Subflow (see "Event triggers" below). Element VISIBILITY is System Configuration
+(Aaxis Ontology → Flow Elements: one `flow_element_<type>` boolean per toolbox item — defaults
+ALL ON except event; entity_change and email were off while they did nothing, until 2026-12-24). Hidden elements are still RENDERED with the `[hidden]` attribute (an explicit
 `display: none !important` in ontology.scss — the attribute alone loses to the item's display
 rule): the editor HARVESTS every type's category/icon/label from these nodes and stored flows may
 carry hidden types, so removing them from the DOM would crash the canvas. A section whose items
@@ -1116,8 +1189,8 @@ the cron FIELD the caret is in (recomputed per input/caret move; @-start shows t
 LEGACY configs (`{expression}` without mode) open/validate as cron mode. Server: `isStepConfigValid`
 checks both shapes; a present expression still re-validates with `Cron\CronExpression`
 (422 `flow_manager.invalid_cron`);
-**entity_change** requires `{system, entity}` (selects fed by `aaxis_ontology_entity_list` —
-entities filtered by the chosen system, both referenced by NAME per the bundle's addressing);
+**entity_change** / **message_queue** / **queue_message** / **email**: see "Event triggers, Queue
+Message and Email" above;
 **entity_read / entity_write** ("Entity Read"/"Entity Write", `entityIoSection`; the READER's
 popup is `is-medium` = 600px — measured as the narrowest width at which its Load row's four
 selects (mode, order by, direction, limit) show their values; the default 420px cut all four): first row
@@ -1257,6 +1330,26 @@ Teams-workflow envelope — `{type: message, attachments: [adaptive card]}` with
 TextBlock — the shape the standard "post a card when a webhook request is received" Power
 Automate template consumes (it answers 202 on accept); HTTP >= 400 or a transport error fails the
 step, and the flow continues past it on success.
+**email** ("Email", `emailSection`; 2026-12-24 — it was the last placeholder): To, Cc | Bcc,
+Subject (one-line `createDwlInput`s — ⚠️ that widget's switch is placed by
+`.aaxis-dwl-input .aaxis-dwl-input__switch`, TWO classes on purpose: 2026-12-23's
+`.aaxis-flow-editor__switch { position: relative }` came later in the file and, with one class
+each, dropped every one-line DWL switch below its input — Path, computed names, Email) and the Body (`createDwlField`), EACH text or DWL via its
+own switch (config `to`/`to_dwl`, `cc`, `bcc`, `subject`, `body` + their `_dwl`). Validator: `to`
+and `subject` filled (Cc, Bcc, Body optional), the five toggles bool; DWL_FIELDS parse each one
+whose toggle is on. Executor arm (`sendEmail`, no destination): addresses are split on `,` `;`
+or newlines — as DWL a field may also yield a LIST of such texts (nulls skipped; anything else
+not text fails the step) — and a To with no address fails it ("has no recipient"); Subject / Body
+DWL results go as text (non-strings JSON). Transport `Manager/FlowEmailSender`: a Symfony `Email`
+through `@mailer` — Oro decorates it (`oro_email.mailer`) so it goes out through System
+Configuration's SMTP settings, ORO_MAILER_DSN otherwise (braskem7: `smtp://mailcatcher:1025`,
+UI on :1080) — FROM `oro_notification.model.notification_settings`' sender (General Setup →
+Email Configuration; none configured = a step failure saying so). Names in addresses are fine
+("Ana <a@x>", `Address::create`); a body with HTML tags (`FlowEmailSender::isHtml`) goes as
+HTML + a tag-stripped plain copy, else plain text. Deliberately NOT `EmailModelSender`: that one
+also stores the email as a user's EmailUser and needs a logged-in owner, which a consumer run has
+not. Verified on braskem7 (2026-12-24) through the real executor: From "Braskem Bridge
+<no-reply@bridge-stage…>", To from a DWL list, Cc, Bcc in the envelope only, HTML + plain parts.
 **foreach** ("Foreach Loop", `foreachSection`) runs a SUBFLOW once per element of an array
 variable: settings `Name | Subflow` (the same searchable picker as Call Subflow, `stringCombo`
 over the flow catalog mapped name→id) + `Array variable | Flow variable` (config keys `subflow`,
@@ -1662,6 +1755,35 @@ emptied, the unique table kept 27 rows) blocks every later dispatch FOREVER — 
 `time_before_stale` (1800s) can only stale a job row it finds. Symptom: no scheduled runs and no
 debug-timeout events at all. Check: `oro_message_queue_job_unique` rows with no new/running job of
 that name.
+**TRIGGER BREAKPOINT** (2026-12-24): a Debug Breakpoint on the TRIGGER of a saved flow (only the
+catchable ones, `CATCHABLE_TRIGGERS` = cron / endpoint / entity_change / message_queue; `canBreak`
+— a Subflow entry is only ever called) catches the flow's NEXT REAL RUN for this editor, ONCE.
+Server: `Manager/FlowDebugTrap` + the DBAL table `aaxis_ontology_flow_debug_arm` (v1_25,
+`Migrations/Schema/FlowDebugArmTable`, installer at v1_25; one row per armed flow: token,
+user, armed_at, heartbeat_at; FK CASCADE). The editor ARMS each open tab's flow whose trigger
+carries the breakpoint (`armedFlows()` / `syncTriggerArms()` — on toggle, restore, tab close,
+session start/end) and heartbeats every `ARM_HEARTBEAT_MS` (4s) through
+`aaxis_ontology_flow_debug_arm` (`POST /flows/api/{id}/debug-arm {token?}` → `{armed, token}`,
+or `{captured: {key, trigger, capturedAt}}` once a run was caught under the token);
+`_debug_disarm` drops the arm (breakpoint removed, tab closed, dispose — keepalive). Both: flow
+update ACL, CSRF, exposed (run `fos:js-routing:dump`). An arm not heard from in
+`HEARTBEAT_SECONDS` (90 — browsers throttle a background tab's timers to about a minute) catches
+nothing, so a closed page never swallows runs. CATCH: `FlowDebugExecutor::trapForDebugger()` at
+the top of every non-inner `execute()` of a SAVED flow whose runInfo trigger is REAL
+(`FlowDebugTrap::REAL_TRIGGERS` = schedule / endpoint / entity_change / message_queue — never
+debug or subflow) calls `claim()`: ONE `DELETE … RETURNING` (two runs together: exactly one is
+caught), the run's INPUT goes to the `aaxis_ontology.cache` pool under the token (1h), the flow
+is stamped last_executed + last_finished (a schedule is not due again at once) and
+`FlowDebugTrapped` is thrown before anything ran (no events): the scheduler reports `debugging`,
+an Endpoint call answers 202 `{success, debugging: true, message}`, an event-triggered run is
+ACKED (info log). The editor, finding the capture on its next heartbeat, clears the trigger
+breakpoint (`clearTriggerBreakpoint` — also in storage), fronts the flow's tab and starts a NORMAL
+Debug session with input `{captureKey}`: `parseDebugDefinition` swaps in the stored input (it must
+belong to the debugged flowId, else 422 "no longer available"), so big bodies never travel. While
+a session is open the arms PAUSE (disarmed; a run caught in the race waits in `pendingCapture`
+until the session closes). A trigger id never enters the debug request's breakpoint map (it is no
+pause point). Verified on braskem7: an armed public Endpoint flow answered the first call 202 with
+its body/headers captured, and ran the second call normally.
 **STOP** (2026-11-24): a session the user ENDS is closed at once instead of waiting for the sweep —
 `aaxis_ontology_flow_debug_stop` (`POST /flows/api/debug-stop {contextKey}`, CSRF, flow update
 ACL; run `fos:js-routing:dump`) emits flow-exception `{message: "debug-stop"}` on the root flow and

@@ -58,8 +58,10 @@ class ConfigurationTest extends TestCase
         yield 'secure flow api on' => ['flow_api_secure_enabled', true];
         yield 'public flow api on' => ['flow_api_public_enabled', true];
         yield 'cron element visible' => ['flow_element_cron', true];
-        yield 'entity change hidden' => ['flow_element_entity_change', false];
-        yield 'email hidden' => ['flow_element_email', false];
+        yield 'entity change visible' => ['flow_element_entity_change', true];
+        yield 'message visible' => ['flow_element_message_queue', true];
+        yield 'queue message visible' => ['flow_element_queue_message', true];
+        yield 'email visible' => ['flow_element_email', true];
         yield 'teams visible' => ['flow_element_ms_teams', true];
     }
 

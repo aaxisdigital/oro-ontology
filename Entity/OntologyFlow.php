@@ -47,7 +47,7 @@ class OntologyFlow
      * `enabled` flag). `subflow` is the entry-point of a callable subflow — a step TYPE, not to be
      * confused with the flow TYPE {@see TYPE_SUBFLOW} or the "Call Subflow" ACTION `sub_flow`.
      */
-    public const array TRIGGER_STEP_TYPES = ['cron', 'endpoint', 'entity_change', 'subflow'];
+    public const array TRIGGER_STEP_TYPES = ['cron', 'endpoint', 'entity_change', 'message_queue', 'subflow'];
 
     /**
      * Format of the `design` column — the flow's ONE stored document ({@see \Aaxis\Bundle\OntologyBundle\Manager\FlowDesign}:
@@ -60,7 +60,9 @@ class OntologyFlow
 
     /** Every step type the editor toolbox offers (triggers + actions + operations). */
     public const array STEP_TYPES = [
-        'cron', 'endpoint', 'entity_change', 'subflow', // triggers (subflow = callable entry point)
+        // Triggers (subflow = callable entry point). entity_change fires when a record of an
+        // INTERNAL entity is created/updated/deleted, message when an Oro MQ message arrives.
+        'cron', 'endpoint', 'entity_change', 'message_queue', 'subflow',
         // Flow Control: "choice" acts as an if; `sub_flow` calls a subflow once, `foreach` once
         // per element of an array variable; `inner_flow` is a subflow drawn INSIDE this flow (a
         // container of auto-chained steps, called by sub_flow/foreach like a subflow).
@@ -69,11 +71,12 @@ class OntologyFlow
         // reader/writer (v1_10's ConvertLegacyReaderWriterSteps rewrote stored flows); `invoke`
         // is the "HTTP Request" step (rest_api connectors only); `sql_query` runs SQL against
         // database connectors.
-        // `invoke_php` is a PLACEHOLDER (not implemented yet).
-        'dwl_transform', 'invoke', 'entity_read', 'entity_write', 'sql_query', 'invoke_php',
+        // `queue_message` sends an Oro MQ message (queue, topic, DWL payload); `invoke_php` calls
+        // a public method of an app service.
+        'dwl_transform', 'invoke', 'entity_read', 'entity_write', 'sql_query', 'queue_message', 'invoke_php',
         // File Operations (file_system/sftp/bucket connectors, DWL-capable paths).
         'file_read', 'file_write', 'file_list', 'file_delete', 'file_rename',
-        // Notification steps — ALL PLACEHOLDERS (toolbox + name-only settings, no-op at runtime).
+        // Notification steps: a log line, a flow event, an email (Oro's mailer), a Teams message.
         'logger', 'event', 'email', 'ms_teams',
     ];
 
@@ -108,7 +111,7 @@ class OntologyFlow
     private ?array $design = null;
 
     /**
-     * The flow's trigger step type (`cron` | `queue` | `entity_change`), or null when it has none
+     * The flow's trigger step type (`cron` | `endpoint` | `entity_change` | `message` | `subflow`), or null when it has none
      * (subflows, the native flows). Denormalized from the steps on every save so the scheduler
      * can select candidate flows with a plain indexed-column WHERE instead of scanning the JSON.
      */
@@ -186,7 +189,7 @@ class OntologyFlow
 
     /**
      * The type of a user-created flow follows from its trigger: a REAL trigger (cron / endpoint /
-     * entity_change) makes it a `flow`; the "Subflow" trigger — or, legacy, no trigger at all —
+     * entity_change / message) makes it a `flow`; the "Subflow" trigger — or, legacy, no trigger at all —
      * makes it a `subflow`.
      *
      * @param array<int, array<string, mixed>>|null $steps

@@ -59,12 +59,12 @@ export function dialogModule(): any {
 /** [category, [type, icon, label]...] — the palette the twig renders (labels as the UI shows them). */
 export const PALETTE: Array<[string, Array<[string, string, string]>]> = [
     ['trigger', [['cron', 'fa-clock-o', 'Schedule'], ['endpoint', 'fa-plug', 'Endpoint'],
-        ['entity_change', 'fa-database', 'Entity Change'], ['subflow', 'fa-sign-in', 'Subflow']]],
+        ['entity_change', 'fa-database', 'Entity Change'], ['message_queue', 'fa-inbox', 'Message Queue'], ['subflow', 'fa-sign-in', 'Subflow']]],
     ['action', [['choice', 'fa-code-fork', 'Choice'], ['sub_flow', 'fa-sitemap', 'Call Subflow'],
         ['foreach', 'fa-repeat', 'Foreach Loop'], ['inner_flow', 'fa-object-group', 'Inner Flow']]],
     ['operation', [['dwl_transform', 'fa-random', 'DWL Transform'], ['entity_read', 'fa-download', 'Entity Read'],
         ['entity_write', 'fa-upload', 'Entity Write'], ['invoke', 'fa-bolt', 'HTTP Request'],
-        ['sql_query', 'fa-table', 'SQL Query'], ['invoke_php', 'fa-code', 'Invoke PHP']]],
+        ['sql_query', 'fa-table', 'SQL Query'], ['queue_message', 'fa-paper-plane', 'Queue Message'], ['invoke_php', 'fa-code', 'Invoke PHP']]],
     ['operation', [['file_read', 'fa-file-text-o', 'Read File'], ['file_write', 'fa-pencil-square-o', 'Write File'],
         ['file_list', 'fa-folder-open-o', 'List Folder'], ['file_delete', 'fa-trash-o', 'Delete'],
         ['file_rename', 'fa-i-cursor', 'Rename']]],
@@ -209,11 +209,20 @@ export type Reply = {status?: number; body: any} | Error;
 export type Route = Reply | Promise<Reply> | ((url: string, init?: any) => Reply | Promise<Reply>);
 
 export const ENTITY_CATALOG = {
-    systems: [{name: 'crm'}, {name: 'erp'}],
+    // crm is an INTERNAL system (its records are Oro entities — what Entity Change listens to).
+    systems: [{name: 'crm', external: false}, {name: 'erp', external: true}],
     entities: [
         {name: 'customer', displayName: 'Customer', systemName: 'crm', attributes: [{name: 'email'}], readerAttributes: ['id', 'email', 'name']},
         {name: 'order', systemName: 'crm', attributes: [{name: 'total'}]},
         {name: 'item', systemName: 'erp'}
+    ]
+};
+
+export const MQ_CATALOG = {
+    queues: [{name: 'default', transport: 'oro.default'}, {name: 'index', transport: 'oro.index'}],
+    topics: [
+        {name: 'oro.email.send', queues: ['default'], description: 'Sends an email.'},
+        {name: 'shop.order_created', queues: [], description: ''}
     ]
 };
 
@@ -238,6 +247,7 @@ export function mockFetch(extra: Record<string, Route> = {}): any {
         aaxis_ontology_entity_list: {body: ENTITY_CATALOG},
         aaxis_ontology_connector_list: {body: CONNECTOR_CATALOG},
         aaxis_ontology_flow_list: {body: {records: []}},
+        aaxis_ontology_flow_mq_catalog: {body: MQ_CATALOG},
         ...extra
     };
     const spy = vi.fn((input: any, init?: any) => {

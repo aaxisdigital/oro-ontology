@@ -132,6 +132,8 @@ aaxis:
                     label: 'Triggers: Endpoint'
                 entity_change:
                     label: 'Triggers: Entity change'
+                message_queue:
+                    label: 'Triggers: Message Queue'
                 subflow:
                     label: 'Triggers: Subflow'
                 choice:
@@ -152,6 +154,8 @@ aaxis:
                     label: 'Operations: HTTP Request'
                 sql_query:
                     label: 'Operations: SQL Query'
+                queue_message:
+                    label: 'Operations: Queue Message'
                 invoke_php:
                     label: 'Operations: Invoke PHP'
                 file_read:
@@ -464,6 +468,7 @@ aaxis:
                     cron: 'Schedule'
                     endpoint: 'Endpoint'
                     entity_change: 'Entity change'
+                    message_queue: 'Message Queue'
                     subflow: 'Subflow'
                     dwl_transform: 'DWL transform'
                     choice: 'Choice'
@@ -474,6 +479,7 @@ aaxis:
                     entity_write: 'Entity Write'
                     invoke: 'HTTP Request'
                     sql_query: 'SQL Query'
+                    queue_message: 'Queue Message'
                     file_read: 'Read File'
                     file_write: 'Write File'
                     file_list: 'List Folder'
