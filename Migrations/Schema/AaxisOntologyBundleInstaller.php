@@ -24,7 +24,7 @@ class AaxisOntologyBundleInstaller implements Installation
     #[\Override]
     public function getMigrationVersion(): string
     {
-        return 'v1_22';
+        return 'v1_24';
     }
 
     #[\Override]
@@ -75,6 +75,7 @@ class AaxisOntologyBundleInstaller implements Installation
         $table->addColumn('unique_attribute', 'string', ['length' => 100, 'default' => '']);
         $table->addColumn('enabled', 'boolean', ['default' => true]);
         $table->addColumn('storage_mode', 'string', ['length' => 16, 'default' => 'default']);
+        $table->addColumn('hidden_attributes', 'json', ['columnDefinition' => v1_23\AddEntityHiddenAttributesColumn::DEFINITION]);
         $table->setPrimaryKey(['id']);
         // Composite unique (system_id, name) also serves system_id-prefix lookups, so no separate
         // single-column index is needed.
@@ -101,6 +102,7 @@ class AaxisOntologyBundleInstaller implements Installation
         $table->addColumn('name', 'string', ['length' => 100]);
         $table->addColumn('datatype', 'string', ['length' => 32, 'default' => 'undefined']);
         $table->addColumn('required', 'boolean', ['default' => false]);
+        $table->addColumn('enabled', 'boolean', ['default' => true]);
         $table->setPrimaryKey(['id']);
         $table->addIndex(['entity_id'], 'aaxis_ontology_entity_attr_entity_idx');
     }

@@ -20,6 +20,17 @@ vi.mock('../../../../Resources/js-src/app/widgets/dwl-playground', () => ({
     }
 }));
 
+const exporters: Array<{options: any; open: ReturnType<typeof vi.fn>}> = [];
+vi.mock('../../../../Resources/js-src/app/widgets/export-records', () => ({
+    default: class {
+        open = vi.fn();
+
+        constructor(public options: any) {
+            exporters.push(this);
+        }
+    }
+}));
+
 const erasers: Array<{options: any; open: ReturnType<typeof vi.fn>}> = [];
 vi.mock('../../../../Resources/js-src/app/widgets/erase-records', () => ({
     default: class {
@@ -57,6 +68,7 @@ describe('OntologyEntityComponent', () => {
         resetFakes();
         playgrounds.length = 0;
         erasers.length = 0;
+        exporters.length = 0;
         vi.spyOn(document, 'cookie', 'get').mockReturnValue('_csrf=tok');
     });
 
@@ -530,7 +542,8 @@ describe('OntologyEntityComponent', () => {
             expect(modal.options.title).toBe('aaxis.ontology.entity_manager.edit_title');
             expect(modal.options.values).toEqual({
                 name: 'Order', systemId: '1', uniqueAttribute: 'id', enabled: true, storageMode: 'db',
-                attributes: entity().attributes
+                // every attribute reads as enabled unless it says otherwise
+                attributes: entity().attributes.map((a: any) => ({...a, enabled: true}))
             });
             expect(modal.field('name').type).toBe('text');
             expect(fetchSpy.mock.calls.some(c => c[0].startsWith(ORO_ENTITIES_URL))).toBe(false);
@@ -575,16 +588,19 @@ describe('OntologyEntityComponent', () => {
             expect(modal.field('attributes').fields[0].options.map((o: any) => o.value)).toEqual(['', 'gone']);
         });
 
-        it('falls back to empty lists when the Oro lookups fail, and does not retry the entity list', async () => {
+        it('says so when the Oro entity list cannot be read, and retries it the next time', async () => {
             const {modal, fetchSpy, grid} = await openForm(entity({systemId: 2, name: 'Oro\\Order'}), {
                 [ORO_ENTITIES_URL]: Promise.reject(new Error('down'))
             });
 
             expect(modal.field('name').options.map((o: any) => o.value)).toEqual(['', 'Oro\\Order']);
+            expect(modal.showError).toHaveBeenCalledWith('aaxis.ontology.entity_manager.oro_entities_load_error');
+            expect(modal.busy.mock.calls).toEqual([['aaxis.ontology.entity_manager.loading_entity'], [null]]);
 
             grid.options.onAction('edit', entity({systemId: 2, name: 'Oro\\Order'}));
             await flush();
-            expect(fetchSpy.mock.calls.filter(c => c[0] === ORO_ENTITIES_URL)).toHaveLength(1);
+            // A failed read is not cached: the next form asks again.
+            expect(fetchSpy.mock.calls.filter(c => c[0] === ORO_ENTITIES_URL)).toHaveLength(2);
         });
 
         it('caches an entity\'s fields, and falls back to none when the fields request fails', async () => {
@@ -616,13 +632,225 @@ describe('OntologyEntityComponent', () => {
         });
     });
 
+    describe('Export…', () => {
+        it('opens the export dialog over the loaded entities and systems', async () => {
+            const rows = [entity(), entity({id: 11, name: 'Invoice'})];
+            const {component} = mount({}, {}, rows);
+            await flush();
+            const event = new MouseEvent('click', {cancelable: true, bubbles: true});
+            $el.append('<button data-role="export"></button>');
+
+            $el.find('[data-role="export"]')[0].dispatchEvent(event);
+
+            expect(event.defaultPrevented).toBe(true);
+            expect(exporters).toHaveLength(1);
+            expect(exporters[0].options.entities).toEqual(rows);
+            expect(exporters[0].options.systems).toEqual(component.systems);
+            expect(exporters[0].open).toHaveBeenCalled();
+        });
+    });
+
+    describe('an internal entity mirrors its Oro entity', () => {
+        const ORDER = {
+            fields: [
+                {value: 'id', label: 'Id', datatype: 'number'}, {value: 'number', label: 'Order #', datatype: 'text'},
+                {value: 'total', label: 'Total', datatype: 'number'}, {value: 'notes', label: 'Notes', datatype: 'text'},
+                {value: 'lines', label: 'Lines', datatype: 'undefined'}
+            ],
+            readable: [
+                {value: 'id', label: 'Id', datatype: 'number'}, {value: 'number', label: 'Order #', datatype: 'text'},
+                {value: 'total', label: 'Total', datatype: 'number'}, {value: 'notes', label: 'Notes', datatype: 'text'}
+            ],
+            unique: ['id', 'number'],
+            modified: true
+        };
+        const routes = (definition: any = ORDER): Record<string, any> => ({
+            [ORO_ENTITIES_URL]: jsonResponse({entities: [{value: 'Oro\\Order', label: 'Order'}]}),
+            [ORO_FIELDS_URL]: () => jsonResponse(definition)
+        });
+        const internal = (overrides: Record<string, unknown> = {}): any => entity({
+            systemId: 2, name: 'Oro\\Order',
+            attributes: [{name: 'id', datatype: 'number', required: true}, {name: 'total', datatype: 'number', required: false}],
+            hiddenAttributes: ['notes'], ...overrides
+        });
+
+        it('shows the attributes read-only with a Refresh, and the unique attribute as a pick of the unique fields', async () => {
+            const {modal} = await openForm(internal({uniqueAttribute: 'legacy'}), routes());
+
+            const attributes = modal.field('attributes');
+            expect(attributes.readonly).toBe(true);
+            expect(attributes.hint).toBe('aaxis.ontology.entity_manager.internal_attributes_hint');
+            expect(attributes.reload.label).toBe('aaxis.ontology.entity_manager.refresh_attributes');
+            const unique = modal.field('uniqueAttribute');
+            expect(unique.type).toBe('select');
+            expect(unique.options).toEqual([
+                {value: '', label: 'aaxis.ontology.entity_manager.unique_attribute_choose'},
+                {value: 'id', label: 'Id (id)'}, {value: 'number', label: 'Order # (number)'},
+                // an entity saved before the rule keeps showing (and keeping) its value
+                {value: 'legacy', label: 'legacy'}
+            ]);
+            expect(attributes.fields[0].options.find((o: any) => o.value === 'total').label).toBe('Total (total)');
+        });
+
+        it('an external entity keeps the editable list and the free-text unique attribute', async () => {
+            const {modal} = await openForm(entity());
+
+            expect(modal.field('attributes').readonly).toBeUndefined();
+            expect(modal.field('attributes').reload).toBeUndefined();
+            expect(modal.field('uniqueAttribute').type).toBe('text');
+        });
+
+        it('picking the Oro entity loads EVERY readable field as an attribute, unique defaulting to the first unique field', async () => {
+            const {modal} = await openForm(null, routes());
+            const api = {values: vi.fn(() => ({systemId: '2', name: 'Oro\\Order', uniqueAttribute: 'total'})), rebuildFields: vi.fn(), setRowValue: vi.fn(), busy: vi.fn(), showError: vi.fn()};
+
+            modal.options.onFieldChange({key: 'name', value: 'Oro\\Order', api});
+            await flush();
+
+            const [fields, values] = api.rebuildFields.mock.calls[0];
+            expect(values).toEqual({
+                uniqueAttribute: 'id',
+                attributes: [
+                    {name: 'id', datatype: 'number', required: false, enabled: true}, {name: 'number', datatype: 'text', required: false, enabled: true},
+                    {name: 'total', datatype: 'number', required: false, enabled: true}, {name: 'notes', datatype: 'text', required: false, enabled: true}
+                ]
+            });
+            expect(fields.find((f: any) => f.key === 'attributes').readonly).toBe(true);
+        });
+
+        it('keeps a unique attribute that is unique, and loads nothing for an entity Oro does not offer', async () => {
+            const {modal} = await openForm(null, routes());
+            const keep = {values: vi.fn(() => ({systemId: '2', name: 'Oro\\Order', uniqueAttribute: 'number'})), rebuildFields: vi.fn(), setRowValue: vi.fn(), busy: vi.fn(), showError: vi.fn()};
+            modal.options.onFieldChange({key: 'name', value: 'Oro\\Order', api: keep});
+            await flush();
+            expect(keep.rebuildFields.mock.calls[0][1].uniqueAttribute).toBe('number');
+
+            const none = {values: vi.fn(() => ({systemId: '2', name: 'Other\\Thing', uniqueAttribute: ''})), rebuildFields: vi.fn(), setRowValue: vi.fn(), busy: vi.fn(), showError: vi.fn()};
+            modal.options.onFieldChange({key: 'systemId', value: '2', api: none});
+            await flush();
+            expect(none.rebuildFields.mock.calls[0][1]).toEqual({uniqueAttribute: '', attributes: []});
+        });
+
+        it('Refresh keeps the rows still in the entity, drops the gone ones, and adds only the fields not decided on', async () => {
+            const changed = {...ORDER, readable: [
+                {value: 'id', label: 'Id', datatype: 'text'}, {value: 'notes', label: 'Notes', datatype: 'text'},
+                {value: 'created', label: 'Created', datatype: 'datetime'}
+            ]};
+            const {modal, fetchSpy} = await openForm(internal(), routes(changed));
+
+            const attributes = modal.field('attributes');
+            const result = await attributes.reload.load([
+                {name: 'id', datatype: 'number', required: true}, {name: 'total', datatype: 'number', required: false}
+            ]);
+
+            // id stays (datatype as the entity says now), total is gone, notes stays hidden, created is new.
+            expect(result.rows).toEqual([
+                {name: 'id', datatype: 'text', required: true},
+                {name: 'created', datatype: 'datetime', required: false, enabled: true}
+            ]);
+            expect(result.message).toBe('aaxis.ontology.entity_manager.refresh_found aaxis.ontology.entity_manager.refresh_removed');
+            // The new one is highlighted until the form is submitted.
+            expect(attributes.rowClass({name: 'created'})).toBe('aaxis-rfm__collection-row--new');
+            expect(attributes.rowClass({name: 'id'})).toBeNull();
+            expect(messenger.notificationFlashMessage).not.toHaveBeenCalled();
+            // A Refresh always asks the server again, past the cache.
+            expect(fetchSpy.mock.calls.filter(c => c[0].startsWith(ORO_FIELDS_URL))).toHaveLength(2);
+        });
+
+        it('a Refresh that finds nothing says so', async () => {
+            const {modal} = await openForm(internal(), routes());
+
+            const result = await modal.field('attributes').reload.load([{name: 'id'}, {name: 'total'}]);
+
+            expect(result.rows.map((row: any) => row.name)).toEqual(['id', 'total', 'number']);
+            FakeRecordForm.instances.length = 0;
+            const again = await openForm(internal({attributes: [{name: 'id'}, {name: 'number'}, {name: 'total'}]}), routes());
+            const none = await again.modal.field('attributes').reload.load([{name: 'id'}, {name: 'number'}, {name: 'total'}]);
+            expect(none.message).toBe('aaxis.ontology.entity_manager.refresh_none');
+            // A new form highlights nothing.
+            expect(again.modal.field('attributes').rowClass({name: 'number'})).toBeNull();
+        });
+
+        it('a failed Refresh rejects with the reason (shown beside the button), so the rows stay; no entity picked leaves them alone', async () => {
+            const {modal} = await openForm(internal(), {...routes(), [ORO_FIELDS_URL]: () => jsonResponse({}, false)});
+
+            await expect(modal.field('attributes').reload.load([{name: 'id'}])).rejects.toThrow('aaxis.ontology.entity_manager.refresh_attributes_error');
+
+            FakeRecordForm.instances.length = 0;
+            const blank = await openForm(internal({name: ''}), routes());
+            await expect(blank.modal.field('attributes').reload.load([{name: 'x'}])).resolves.toEqual({rows: [{name: 'x'}]});
+        });
+
+        it('offers an Enabled switch per attribute (editable, dimming its row), locked on for the unique attribute', async () => {
+            const {modal} = await openForm(internal({attributes: [
+                {name: 'id', datatype: 'number', required: true, enabled: true},
+                {name: 'total', datatype: 'object', required: false, enabled: false}
+            ]}), routes());
+
+            const column = modal.field('attributes').fields.find((f: any) => f.key === 'enabled');
+            expect(column).toMatchObject({type: 'boolean', editable: true, dimsRow: true, label: 'aaxis.ontology.entity_attribute.enabled.label'});
+            expect(column.disabledWhen({name: 'id'})).toBe(true);
+            expect(column.disabledWhen({name: 'total'})).toBe(false);
+            expect(modal.options.values.attributes.map((a: any) => a.enabled)).toEqual([true, false]);
+
+            FakeRecordForm.instances.length = 0;
+            const external = await openForm(entity());
+            expect(external.modal.field('attributes').fields.some((f: any) => f.key === 'enabled')).toBe(false);
+        });
+
+        it('switches the new unique attribute on (and locks it) when the unique attribute changes', async () => {
+            const {modal} = await openForm(internal(), routes());
+            const rows = [{name: 'id', enabled: true}, {name: 'number', enabled: false}];
+            const api = {values: vi.fn(() => ({systemId: '2', name: 'Oro\\Order', uniqueAttribute: 'number', attributes: rows})), rebuildFields: vi.fn(), setRowValue: vi.fn(), busy: vi.fn(), showError: vi.fn()};
+
+            modal.options.onFieldChange({key: 'uniqueAttribute', value: 'number', api});
+
+            const [fields, values] = api.rebuildFields.mock.calls[0];
+            expect(values.attributes).toEqual([{name: 'id', enabled: true}, {name: 'number', enabled: true}]);
+            const column = fields.find((f: any) => f.key === 'attributes').fields.find((f: any) => f.key === 'enabled');
+            expect(column.disabledWhen({name: 'number'})).toBe(true);
+            expect(column.disabledWhen({name: 'id'})).toBe(false);
+
+            // An external entity's unique attribute re-shapes nothing.
+            FakeRecordForm.instances.length = 0;
+            const external = await openForm(entity());
+            const quiet = {values: vi.fn(() => ({systemId: '1', uniqueAttribute: 'x'})), rebuildFields: vi.fn(), setRowValue: vi.fn(), busy: vi.fn(), showError: vi.fn()};
+            external.modal.options.onFieldChange({key: 'uniqueAttribute', value: 'x', api: quiet});
+            expect(quiet.rebuildFields).not.toHaveBeenCalled();
+        });
+
+        it('saves each attribute\'s Enabled switch', async () => {
+            const {modal, fetchSpy} = await openForm(internal(), {...routes(), '/aaxis_ontology_entity_api_update': jsonResponse({success: true})});
+
+            await modal.options.onSubmit({
+                name: 'Oro\\Order', systemId: '2', uniqueAttribute: 'id', enabled: true, storageMode: 'default',
+                attributes: [{name: 'id', datatype: 'number', required: true, enabled: true}, {name: 'total', datatype: 'object', enabled: false}]
+            });
+
+            const [, init] = fetchSpy.mock.calls.find(c => c[0].startsWith('/aaxis_ontology_entity_api_update'))!;
+            expect(JSON.parse(init.body).attributes.map((a: any) => a.enabled)).toEqual([true, false]);
+        });
+
+        it('saving hides the decided-on fields that are no longer rows', async () => {
+            const {modal, fetchSpy} = await openForm(internal(), {...routes(), '/aaxis_ontology_entity_api_update': jsonResponse({success: true})});
+
+            await modal.options.onSubmit({
+                name: 'Oro\\Order', systemId: '2', uniqueAttribute: 'id', enabled: true, storageMode: 'default',
+                attributes: [{name: 'id', datatype: 'number', required: true}]
+            });
+
+            const [, init] = fetchSpy.mock.calls.find(c => c[0].startsWith('/aaxis_ontology_entity_api_update'))!;
+            expect(JSON.parse(init.body).hiddenAttributes).toEqual(['total', 'notes']);
+        });
+    });
+
     describe('form reactions', () => {
         function ctxFor(key: string, value: any, api: any, collectionKey?: string): any {
             return {key, value, api, collectionKey};
         }
 
         function makeApi(values: Record<string, any>) {
-            return {values: vi.fn(() => values), rebuildFields: vi.fn(), setRowValue: vi.fn()};
+            return {values: vi.fn(() => values), rebuildFields: vi.fn(), setRowValue: vi.fn(), busy: vi.fn(), showError: vi.fn()};
         }
 
         it('pre-fills a collection row\'s datatype when an Oro field is picked as the attribute name', async () => {
@@ -748,9 +976,10 @@ describe('OntologyEntityComponent', () => {
             expect(JSON.parse(init.body)).toEqual({
                 name: 'X', systemId: 2, uniqueAttribute: 'id', enabled: true, storageMode: 'db',
                 attributes: [
-                    {name: 'a', datatype: 'undefined', required: true},
-                    {name: 'b', datatype: 'text', required: false}
-                ]
+                    {name: 'a', datatype: 'undefined', required: true, enabled: true},
+                    {name: 'b', datatype: 'text', required: false, enabled: true}
+                ],
+                hiddenAttributes: []
             });
             expect(messenger.notificationFlashMessage).toHaveBeenCalledWith('success', 'aaxis.ontology.entity_manager.saved');
             await flush();
@@ -786,6 +1015,117 @@ describe('OntologyEntityComponent', () => {
 
             await expect(modal.options.onSubmit({name: 'X', uniqueAttribute: 'id'})).rejects.toThrow(message);
             expect(messenger.notificationFlashMessage).not.toHaveBeenCalledWith('success', expect.anything());
+        });
+    });
+
+    describe('waiting for the server, and refusals', () => {
+        const ORO_LIST = {entities: [{value: 'Oro\\Order', label: 'Order'}, {value: 'Oro\\User', label: 'User'}, {value: 'Oro\\Quote', label: 'Quote'}]};
+        const DEFINITION = {fields: [{value: 'id', label: 'Id', datatype: 'number'}], readable: [{value: 'id', label: 'Id', datatype: 'number'}], unique: ['id'], modified: false};
+        const api = (values: Record<string, any>) => ({values: vi.fn(() => values), rebuildFields: vi.fn(), setRowValue: vi.fn(), busy: vi.fn(), showError: vi.fn()});
+
+        it('opens an internal entity\'s form at once, saying it loads, and fills it when the data is in', async () => {
+            let answer!: (value: any) => void;
+            const {grid} = mount({}, {[ORO_ENTITIES_URL]: new Promise(resolve => { answer = resolve; }), [ORO_FIELDS_URL]: jsonResponse(DEFINITION)});
+            await flush();
+
+            grid.options.onAction('edit', entity({systemId: 2, name: 'Oro\\Order'}));
+
+            const modal = FakeRecordForm.instances[0];
+            expect(modal.open).toHaveBeenCalled();
+            expect(modal.busy).toHaveBeenCalledWith('aaxis.ontology.entity_manager.loading_entity');
+            expect(modal.rebuild).not.toHaveBeenCalled();
+
+            answer(jsonResponse(ORO_LIST));
+            await flush();
+            expect(modal.rebuild).toHaveBeenCalledTimes(1);
+            expect(modal.field('name').options.map((o: any) => o.value)).toContain('Oro\\User');
+            expect(modal.busy).toHaveBeenLastCalledWith(null);
+            expect(modal.showError).not.toHaveBeenCalled();
+
+            // Everything cached: the next form does not wait.
+            grid.options.onAction('edit', entity({systemId: 2, name: 'Oro\\Order'}));
+            const again = FakeRecordForm.instances[1];
+            expect(again.busy).not.toHaveBeenCalled();
+            expect(again.rebuild).not.toHaveBeenCalled();
+        });
+
+        it('says what it waits for when OroCommerce or an entity is picked, and when a read fails', async () => {
+            const fields = vi.fn(() => Promise.reject(new Error('down')));
+            const {modal} = await openForm(null, {[ORO_ENTITIES_URL]: jsonResponse(ORO_LIST), [ORO_FIELDS_URL]: fields});
+
+            const system = api({systemId: '2', name: ''});
+            modal.options.onFieldChange({key: 'systemId', value: '2', api: system});
+            await flush();
+            expect(system.busy.mock.calls).toEqual([['aaxis.ontology.entity_manager.loading_entities'], [null]]);
+            expect(system.showError).toHaveBeenCalledWith(''); // a successful read clears an older error
+
+            const picked = api({systemId: '2', name: 'Oro\\User'});
+            modal.options.onFieldChange({key: 'name', value: 'Oro\\User', api: picked});
+            await flush();
+            expect(picked.busy.mock.calls).toEqual([['aaxis.ontology.entity_manager.loading_attributes'], [null]]);
+            expect(picked.showError).toHaveBeenCalledWith('aaxis.ontology.entity_manager.oro_fields_load_error');
+            expect(picked.rebuildFields).toHaveBeenCalled(); // the form still follows the pick (no attributes)
+
+            // The failure was not cached: picking it again asks again.
+            const retry = api({systemId: '2', name: 'Oro\\User'});
+            modal.options.onFieldChange({key: 'name', value: 'Oro\\User', api: retry});
+            await flush();
+            expect(fields).toHaveBeenCalledTimes(2);
+        });
+
+        it('offers only the Oro entities the system does not have yet — the edited one stays', async () => {
+            const existing = [
+                entity(),
+                entity({id: 11, systemId: 2, name: 'Oro\\Order'}),
+                entity({id: 12, systemId: 2, name: 'Oro\\User'}),
+                entity({id: 13, systemId: 1, name: 'Oro\\Quote'})
+            ];
+            const {grid} = mount({}, {[ORO_ENTITIES_URL]: jsonResponse(ORO_LIST), [ORO_FIELDS_URL]: jsonResponse(DEFINITION)}, existing);
+            await flush();
+
+            $el.find('[data-role="add"]').trigger('click');
+            const create = FakeRecordForm.instances[0];
+            const system = api({systemId: '2', name: ''});
+            create.options.onFieldChange({key: 'systemId', value: '2', api: system});
+            await flush();
+            const nameField = system.rebuildFields.mock.calls[0][0].find((f: any) => f.key === 'name');
+            // Order and User are taken in OroCommerce; Quote only in another system.
+            expect(nameField.options.map((o: any) => o.value)).toEqual(['', 'Oro\\Quote']);
+
+            grid.options.onAction('edit', existing[2]);
+            await flush();
+            const edit = FakeRecordForm.instances[1];
+            expect(edit.field('name').options.map((o: any) => o.value)).toEqual(['', 'Oro\\User', 'Oro\\Quote']);
+        });
+
+        it('refuses a name the system already has, without a request', async () => {
+            const {modal, fetchSpy} = await openForm(null);
+            fetchSpy.mockClear();
+
+            await expect(modal.options.onSubmit({name: ' Order ', systemId: '1', uniqueAttribute: 'id'}))
+                .rejects.toThrow('aaxis.ontology.entity_manager.name_taken');
+            expect(fetchSpy).not.toHaveBeenCalled();
+
+            // The same name in another system, or the entity's own name when editing it, is fine.
+            FakeRecordForm.instances.length = 0;
+            const own = await openForm(entity(), {'/aaxis_ontology_entity_api_update': jsonResponse({success: true})});
+            await expect(own.modal.options.onSubmit({name: 'Order', systemId: '1', uniqueAttribute: 'id'})).resolves.toBeUndefined();
+        });
+
+        it('shows the grid reloading, and the delete in flight', async () => {
+            const {grid, fetchSpy} = mount({}, {'/aaxis_ontology_entity_delete': jsonResponse({successful: true})});
+            expect(grid.setFetching).toHaveBeenLastCalledWith(true);
+            await flush();
+            expect(grid.setFetching).toHaveBeenLastCalledWith(false);
+
+            grid.options.onAction('delete', entity());
+            const dialog = FakeDialog.instances[0];
+            const $confirm = dialog.$content.find('.aaxis-ontology-confirm__delete');
+            $confirm.trigger('click');
+            expect($confirm.prop('disabled')).toBe(true);
+            expect($confirm.find('.fa-spinner')).toHaveLength(1);
+            await flush();
+            expect(fetchSpy.mock.calls.filter(c => c[0] === LIST_URL)).toHaveLength(2);
         });
     });
 

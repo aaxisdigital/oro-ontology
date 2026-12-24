@@ -174,6 +174,36 @@ describe('DataPlaygroundComponent', () => {
         expect($el.find('.aaxis-dwl-pg__empty').text()).toBe(T('no_match'));
     });
 
+    it('narrows the entity list to one system through the optional System select, kept for the next input', async () => {
+        await mount();
+
+        q('input-add').trigger('click');
+        const $system = q('input-system');
+        expect($system.find('option').map((_i: number, el: HTMLElement) => [[$(el).val(), el.textContent]]).get())
+            .toEqual([['', T('input_system_all')], ['CRM', 'CRM'], ['ERP', 'ERP']]);
+        expect($system.val()).toBe('');
+        expect($system.hasClass('no-uniform')).toBe(true);
+        // It sits before the entity filter and its list.
+        expect($system.nextAll('[data-role="input-filter"]')).toHaveLength(1);
+
+        $system.val('ERP').trigger('change');
+        expect(options()).toEqual(['ERP', 'Order', 'order-line']);
+        q('input-filter').val('line').trigger('input');
+        expect(options()).toEqual(['ERP', 'order-line']);
+        q('input-filter').val('lead').trigger('input');
+        expect(q('input-entities').find('.aaxis-dwl-pg__empty').text()).toBe(T('input_none'));
+        q('input-filter').val('').trigger('input');
+        pick('Order');
+        await flush();
+        q('input-menu-done').trigger('click');
+
+        q('input-add').trigger('click');
+        expect(q('input-system').val()).toBe('ERP');
+        expect(options()).toEqual(['ERP', 'Order', 'order-line']);
+        q('input-system').val('').trigger('change');
+        expect(options()).toEqual(['ERP', 'Order', 'order-line', 'CRM', 'Lead']);
+    });
+
     it('adds inputs through the dropdown, named after their entity', async () => {
         await mount();
 

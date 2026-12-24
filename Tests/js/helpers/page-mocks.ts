@@ -24,6 +24,7 @@ export class FakeGrid {
     });
     reload = vi.fn(() => this.request(FIRST_PAGE_QUERY) ?? Promise.resolve());
     setRows = vi.fn();
+    setFetching = vi.fn();
     setFilter = vi.fn();
     toggleColumnSettings = vi.fn();
     dispose = vi.fn();
@@ -93,6 +94,11 @@ export class FakeRecordForm {
     open = vi.fn();
     close = vi.fn();
     showError = vi.fn();
+    busy = vi.fn();
+    /** Like the real form: the new schema/values replace the ones it was opened with. */
+    rebuild = vi.fn((fields: any[], values?: Record<string, any>) => {
+        this.options = {...this.options, fields, values: {...(this.options.values || {}), ...(values || {})}};
+    });
 
     constructor(public options: any) {
         FakeRecordForm.instances.push(this);

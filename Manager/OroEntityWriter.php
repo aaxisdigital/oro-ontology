@@ -48,11 +48,11 @@ class OroEntityWriter
         $uniqueAttr = trim((string) $entity->getUniqueAttribute());
         $rows = $this->loadRows($entity, $em, $md, $uniqueAttr, $uniqueIds);
 
-        // The writable set: what the reader exposes, minus the columns that identify the row.
-        $writable = array_diff(
-            $this->reader->searchableFields($entity),
-            $md->getIdentifierFieldNames(),
-            [$uniqueAttr]
+        // The writable set: what the reader exposes, minus the columns that identify the row and
+        // the to-many relations (read as lists of related ids; writing them is not supported).
+        $writable = array_filter(
+            array_diff($this->reader->searchableFields($entity), $md->getIdentifierFieldNames(), [$uniqueAttr]),
+            static fn (string $field): bool => !($md->hasAssociation($field) && $md->isCollectionValuedAssociation($field))
         );
 
         $changed = [];
@@ -107,12 +107,16 @@ class OroEntityWriter
     }
 
     /**
-     * A to-one association: the payload carries the related id (what the reader exports).
+     * A to-one association: the payload carries the related record (what the reader exports) or
+     * just its id; only the id is written — the related record itself is never changed.
      */
     private function writeAssociation(EntityManagerInterface $em, ClassMetadata $md, object $row, string $field, mixed $value, string $uid): bool
     {
         $targetClass = $md->getAssociationTargetClass($field);
         $targetMd = $em->getClassMetadata($targetClass);
+        if (\is_array($value)) {
+            $value = $value[$targetMd->getIdentifierFieldNames()[0] ?? 'id'] ?? null;
+        }
         $old = $md->getFieldValue($row, $field);
         $oldId = $old === null ? null : current($targetMd->getIdentifierValues($old));
         $oldId = $oldId ?: null;

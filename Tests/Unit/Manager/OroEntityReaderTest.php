@@ -10,7 +10,9 @@ use Aaxis\Bundle\OntologyBundle\Exception\OntologyApiException;
 use Aaxis\Bundle\OntologyBundle\Manager\OroEntityReader;
 use Aaxis\Bundle\OntologyBundle\Tests\Unit\Manager\Fixtures\InternalCategory;
 use Aaxis\Bundle\OntologyBundle\Tests\Unit\Manager\Fixtures\InternalEntityWorld;
+use Aaxis\Bundle\OntologyBundle\Tests\Unit\Manager\Fixtures\InternalOwner;
 use Aaxis\Bundle\OntologyBundle\Tests\Unit\Manager\Fixtures\InternalProduct;
+use Aaxis\Bundle\OntologyBundle\Tests\Unit\Manager\Fixtures\InternalStamped;
 use Aaxis\Bundle\OntologyBundle\Tests\Unit\Manager\Fixtures\ProductStatus;
 use Doctrine\DBAL\Driver\Exception as DriverExceptionInterface;
 use Doctrine\DBAL\Exception\DriverException;
@@ -83,14 +85,14 @@ class OroEntityReaderTest extends TestCase
     public function testConfiguredAttributesDriveTheSelectList(): void
     {
         $this->world->results = [[]];
-        // 'variants' is a to-many association and 'ghost' does not exist: both are dropped; a to-one
-        // association becomes IDENTITY(); blank and duplicate names are ignored.
+        // 'ghost' does not exist: dropped; a to-one association becomes IDENTITY(); a to-many one is
+        // read after, through the owner id selected for it; blank and duplicate names are ignored.
         $entity = $this->entity('sku', ['sku', ' name ', 'category', 'variants', 'ghost', '', 'name']);
 
         $this->reader->readById($entity, 'A');
 
         self::assertStringStartsWith(
-            'SELECT e.sku AS sku, e.name AS name, IDENTITY(e.category) AS category FROM ',
+            'SELECT e.sku AS sku, e.name AS name, IDENTITY(e.category) AS category, e.id AS aaxis_owner_id FROM ',
             $this->world->lastDql()
         );
     }
@@ -160,10 +162,36 @@ class OroEntityReaderTest extends TestCase
         );
     }
 
+    public function testAnAttributeSwitchedOffIsLeftOutOfReadsAndSearches(): void
+    {
+        $this->world->results = [[]];
+        $entity = $this->entity('sku', ['sku', 'name', 'category', 'variants']);
+        foreach ($entity->getAttributes() as $attribute) {
+            $attribute->setEnabled(\in_array($attribute->getName(), ['sku', 'name'], true));
+        }
+
+        $this->reader->readById($entity, 'A');
+
+        // The switched-off relations are neither selected nor looked up afterwards.
+        self::assertStringStartsWith('SELECT e.sku AS sku, e.name AS name FROM ', $this->world->lastDql());
+        self::assertCount(1, $this->world->queries);
+        self::assertSame(['sku', 'name'], $this->reader->searchableFields($entity));
+    }
+
+    public function testAnEntityWhoseAttributesAreAllSwitchedOffReadsNothingRatherThanEveryColumn(): void
+    {
+        $entity = $this->entity('sku', ['sku', 'name']);
+        foreach ($entity->getAttributes() as $attribute) {
+            $attribute->setEnabled(false);
+        }
+
+        $this->assertUnreadable(fn () => $this->reader->readById($entity, 'x'), 'none of its attributes is a readable field');
+    }
+
     public function testAnEntityWhoseAttributesAreAllStaleIsUnreadable(): void
     {
         $this->assertUnreadable(
-            fn () => $this->reader->readById($this->entity('sku', ['ghost', 'variants']), 'x'),
+            fn () => $this->reader->readById($this->entity('sku', ['ghost', '  ']), 'x'),
             'none of its attributes is a readable field'
         );
     }
@@ -277,7 +305,7 @@ class OroEntityReaderTest extends TestCase
             ['id', 'sku', 'name', 'price', 'qty', 'active', 'weight', 'createdAt', 'releaseDate', 'openingTime', 'tags', 'meta'],
             $this->reader->searchableFields($this->entity())
         );
-        self::assertSame(['sku', 'category'], $this->reader->searchableFields($this->entity('sku', ['sku', 'category', 'variants', 'ghost'])));
+        self::assertSame(['sku', 'category', 'variants'], $this->reader->searchableFields($this->entity('sku', ['sku', 'category', 'variants', 'ghost'])));
     }
 
     public function testReadAllOrdersByAFieldWithAnIdentifierTiebreak(): void
@@ -318,5 +346,154 @@ class OroEntityReaderTest extends TestCase
             'an association is not an order field' => ['category', 'DESC', -3, 'e.id ASC', null],
             'injection attempt is ignored' => ['name DESC; DROP', 'DESC', null, 'e.id ASC', null],
         ];
+    }
+
+    // --- readRecent / countRecent (Export…) -----------------------------------------------------
+
+    /** The category, given an updatedAt: an entity that keeps when its records changed. */
+    private function stamped(): OntologyEntity
+    {
+        $this->world->metadata[InternalStamped::class] = InternalEntityWorld::simpleMetadata(InternalStamped::class, 'id', 'integer', ['name' => 'string', 'updatedAt' => 'datetime']);
+
+        return $this->entity('id', [], InternalStamped::class);
+    }
+
+    public function testReadRecentReadsAPageMostRecentlyChangedFirst(): void
+    {
+        $since = new \DateTimeImmutable('2026-12-01 00:00:00', new \DateTimeZone('UTC'));
+        $this->world->results = [[['id' => 3, 'name' => 'c', 'updatedAt' => new \DateTime('2026-12-02 10:00:00', new \DateTimeZone('UTC'))]]];
+
+        $rows = $this->reader->readRecent($this->stamped(), 500, 250, $since);
+
+        self::assertSame([['id' => 3, 'name' => 'c', 'updatedAt' => '2026-12-02T10:00:00+00:00']], $rows);
+        self::assertSame(
+            'SELECT e.id AS id, e.name AS name, e.updatedAt AS updatedAt FROM ' . InternalStamped::class
+            . ' e WHERE e.updatedAt > :since ORDER BY e.updatedAt DESC, e.id DESC',
+            $this->world->lastDql()
+        );
+        self::assertSame(['since' => $since], $this->world->queries[0]['parameters']);
+        self::assertSame([500, 250], [$this->world->queries[0]['firstResult'], $this->world->queries[0]['maxResults']]);
+    }
+
+    public function testWithoutAModificationTimeTheNewestIdComesFirstAndSinceIsRefused(): void
+    {
+        $this->world->results = [[]];
+
+        $this->reader->readRecent($this->entity('sku', ['sku']), -5, 0);
+
+        self::assertStringEndsWith(' e ORDER BY e.id DESC', $this->world->lastDql());
+        self::assertSame([0, 1], [$this->world->queries[0]['firstResult'], $this->world->queries[0]['maxResults']]);
+        $this->assertUnreadable(
+            fn () => $this->reader->countRecent($this->entity(), new \DateTimeImmutable()),
+            'it keeps no modification time to filter on'
+        );
+    }
+
+    public function testCountRecentCountsAllOrThoseChangedSince(): void
+    {
+        $this->world->results = [12, 4];
+        $entity = $this->stamped();
+        $since = new \DateTimeImmutable('2026-12-01', new \DateTimeZone('UTC'));
+
+        self::assertSame(12, $this->reader->countRecent($entity));
+        self::assertSame(4, $this->reader->countRecent($entity, $since));
+
+        self::assertSame('SELECT COUNT(e) FROM ' . InternalStamped::class . ' e', $this->world->queries[0]['dql']);
+        self::assertSame('SELECT COUNT(e) FROM ' . InternalStamped::class . ' e WHERE e.updatedAt > :since', $this->world->queries[1]['dql']);
+        self::assertSame(['since' => $since], $this->world->queries[1]['parameters']);
+    }
+
+    // --- to-many attributes -----------------------------------------------------------------------
+
+    public function testAToManyAttributeIsTheListOfRelatedRecordsInTheAttributesOrder(): void
+    {
+        $this->world->results = [
+            [['variants' => null, 'sku' => 'A', 'aaxis_owner_id' => 1], ['sku' => 'B', 'aaxis_owner_id' => 2]],
+            [['aaxis_owner_id' => 1, 'id' => 30, 'name' => 'red'], ['aaxis_owner_id' => 1, 'id' => 31, 'name' => 'blue']],
+        ];
+
+        $rows = $this->reader->readAll($this->entity('sku', ['variants', 'sku']));
+
+        self::assertSame([
+            ['variants' => [['id' => 30, 'name' => 'red'], ['id' => 31, 'name' => 'blue']], 'sku' => 'A'],
+            ['variants' => [], 'sku' => 'B'],
+        ], $rows);
+        self::assertSame(
+            'SELECT e.id AS aaxis_owner_id, r.id AS id, r.name AS name FROM ' . InternalProduct::class
+            . ' e JOIN e.variants r WHERE e.id IN (:owners) ORDER BY r.id ASC',
+            $this->world->lastDql()
+        );
+        self::assertSame(['owners' => [1, 2]], $this->world->queries[1]['parameters']);
+    }
+
+    public function testOwnersAreLookedUpAThousandAtATime(): void
+    {
+        $owners = array_map(static fn (int $i): array => ['aaxis_owner_id' => $i], range(1, 1001));
+        $this->world->results = [$owners, [], [['aaxis_owner_id' => 1001, 'id' => 5, 'name' => 'x']]];
+
+        $rows = $this->reader->readAll($this->entity('id', ['variants']));
+
+        self::assertCount(3, $this->world->queries);
+        self::assertCount(1000, $this->world->queries[1]['parameters']['owners']);
+        self::assertSame([1001], $this->world->queries[2]['parameters']['owners']);
+        self::assertSame(['variants' => [['id' => 5, 'name' => 'x']]], $rows[1000]);
+        self::assertSame(['variants' => []], $rows[0]);
+    }
+
+    public function testAToOneAttributeIsTheRelatedRecordWithoutCredentials(): void
+    {
+        $this->world->metadata[InternalOwner::class] = InternalEntityWorld::simpleMetadata(
+            InternalOwner::class,
+            'code',
+            'string',
+            ['name' => 'string', 'password' => 'string', 'apiToken' => 'string', 'serialized_data' => 'json']
+        );
+        $this->world->results = [
+            [['sku' => 'A', 'owner' => 'ACME'], ['sku' => 'B', 'owner' => null], ['sku' => 'C', 'owner' => 'GONE'], ['sku' => 'D', 'owner' => 'ACME']],
+            [['code' => 'ACME', 'name' => 'Acme Inc.']],
+        ];
+
+        $rows = $this->reader->readAll($this->entity('sku', ['sku', 'owner']));
+
+        self::assertSame([
+            ['sku' => 'A', 'owner' => ['code' => 'ACME', 'name' => 'Acme Inc.']],
+            ['sku' => 'B', 'owner' => null],
+            // An id whose record cannot be read keeps just the id.
+            ['sku' => 'C', 'owner' => ['code' => 'GONE']],
+            ['sku' => 'D', 'owner' => ['code' => 'ACME', 'name' => 'Acme Inc.']],
+        ], $rows);
+        self::assertSame('SELECT r.code AS code, r.name AS name FROM ' . InternalOwner::class . ' r WHERE r.code IN (:ids)', $this->world->lastDql());
+        self::assertSame(['ids' => ['ACME', 'GONE']], $this->world->queries[1]['parameters']);
+    }
+
+    public function testNoRelatedIdNeedsNoLookup(): void
+    {
+        $this->world->results = [[['sku' => 'A', 'category' => null]]];
+
+        self::assertSame([['sku' => 'A', 'category' => null]], $this->reader->readAll($this->entity('sku', ['sku', 'category'])));
+        self::assertCount(1, $this->world->queries);
+    }
+
+    public function testNoRowsNeedNoToManyLookup(): void
+    {
+        $this->world->results = [[]];
+
+        self::assertSame([], $this->reader->readRecent($this->entity('sku', ['sku', 'variants']), 0, 10));
+        self::assertCount(1, $this->world->queries);
+    }
+
+    public function testAToManyAttributeCannotBeSearchedOn(): void
+    {
+        $this->assertUnreadable(
+            fn () => $this->reader->readByAttribute($this->entity('sku', ['sku', 'variants']), 'variants', '3'),
+            '"variants" is a to-many relation, which cannot be searched on'
+        );
+    }
+
+    public function testAnEntityWithACompositeIdentifierCarriesNoToMany(): void
+    {
+        $this->world->metadata[InternalProduct::class]->isIdentifierComposite = true;
+
+        self::assertSame(['sku'], $this->reader->searchableFields($this->entity('sku', ['sku', 'variants'])));
     }
 }

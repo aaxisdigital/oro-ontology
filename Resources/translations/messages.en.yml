@@ -311,6 +311,7 @@ aaxis:
             delete_internal_forbidden: 'This is an internal system and cannot be deleted.'
         entity_manager:
             add_button: 'Add Entity'
+            export_button: 'Export…'
             name_required: 'Please enter a name.'
             name_unique: 'An entity with this name already exists for the selected system.'
             system_required: 'Please choose a system.'
@@ -321,6 +322,7 @@ aaxis:
             storage_mode_bucket_unavailable: '"Always Bucket" needs "Use Bucket for Entity Data" turned on in System Configuration → Aaxis → Ontology → Bucket.'
             entity_not_oro: 'The selected entity is not a recognized OroCommerce entity.'
             attribute_not_oro_field: 'Attribute "{{ name }}" is not a field of the selected OroCommerce entity.'
+            unique_attribute_not_unique: '"{{ name }}" is not a unique field of the selected OroCommerce entity: pick its identifier or another field marked unique.'
         entity:
             entity_label: Entity
             entity_plural_label: Entities
@@ -340,6 +342,8 @@ aaxis:
                 label: Name
             required:
                 label: Required
+            enabled:
+                label: Enabled
             datatype:
                 label: Data type
                 boolean: Boolean
@@ -349,6 +353,7 @@ aaxis:
                 time: Time
                 datetime: Date / Time
                 object: Object
+                array: Array (list)
                 undefined: Undefined
         connector:
             test_button: 'Test'

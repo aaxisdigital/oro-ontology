@@ -77,6 +77,12 @@ final class InternalEntityWorld
 
                 return $query;
             });
+            $query->method('setFirstResult')->willReturnCallback(function (?int $first) use ($index, $query) {
+                $this->queries[$index]['firstResult'] = $first;
+
+                return $query;
+            });
+            $query->method('getSingleScalarResult')->willReturnCallback(fn () => array_shift($this->results));
             $query->method('getArrayResult')->willReturnCallback(function () {
                 $next = array_shift($this->results) ?? [];
                 if ($next instanceof \Throwable) {
@@ -146,7 +152,7 @@ final class InternalEntityWorld
     /**
      * @param array<string, string> $fields
      */
-    private static function simpleMetadata(string $class, string $idField, string $idType, array $fields): ClassMetadata
+    public static function simpleMetadata(string $class, string $idField, string $idType, array $fields): ClassMetadata
     {
         $md = new ClassMetadata($class);
         $md->initializeReflection(new RuntimeReflectionService());

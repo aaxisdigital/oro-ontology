@@ -19,6 +19,7 @@ class OntologyEntityAttributeTest extends TestCase
         self::assertNull($attribute->getEntity());
         self::assertSame(OntologyEntityAttribute::TYPE_UNDEFINED, $attribute->getDatatype());
         self::assertFalse($attribute->isRequired());
+        self::assertTrue($attribute->isEnabled());
         self::assertSame('', (string) $attribute);
     }
 
@@ -27,12 +28,13 @@ class OntologyEntityAttributeTest extends TestCase
         $entity = new OntologyEntity();
         $attribute = new OntologyEntityAttribute();
 
-        $result = $attribute->setName('price')->setDatatype(OntologyEntityAttribute::TYPE_NUMBER)->setRequired(true)->setEntity($entity);
+        $result = $attribute->setName('price')->setDatatype(OntologyEntityAttribute::TYPE_NUMBER)->setRequired(true)->setEnabled(false)->setEntity($entity);
 
         self::assertSame($attribute, $result);
         self::assertSame('price', $attribute->getName());
         self::assertSame('number', $attribute->getDatatype());
         self::assertTrue($attribute->isRequired());
+        self::assertFalse($attribute->isEnabled());
         self::assertSame($entity, $attribute->getEntity());
         self::assertSame('price', (string) $attribute);
     }
@@ -40,7 +42,7 @@ class OntologyEntityAttributeTest extends TestCase
     public function testTheTypeListHoldsEveryDatatypeOnce(): void
     {
         self::assertSame(
-            ['boolean', 'text', 'number', 'date', 'time', 'datetime', 'object', 'undefined'],
+            ['boolean', 'text', 'number', 'date', 'time', 'datetime', 'object', 'array', 'undefined'],
             OntologyEntityAttribute::TYPES
         );
     }

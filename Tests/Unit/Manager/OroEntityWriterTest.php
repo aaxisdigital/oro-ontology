@@ -129,6 +129,18 @@ class OroEntityWriterTest extends TestCase
         self::assertNull($row->qty, 'qty is not one of the configured attributes');
     }
 
+    public function testAToManyAttributeIsReadOnly(): void
+    {
+        $row = self::product('A');
+        $this->world->found = [$row];
+
+        $changed = $this->writer->update($this->entity('sku', ['sku', 'name', 'variants']), ['A'], [['name' => 'n', 'variants' => [1, 2]]]);
+
+        self::assertSame(['A'], $changed);
+        self::assertSame('n', $row->name);
+        self::assertSame([], $row->variants, 'the related ids are only read, never written');
+    }
+
     // --- coercion + change detection ----------------------------------------------------------
 
     public function testValuesAreCoercedToTheColumnType(): void
@@ -262,6 +274,17 @@ class OroEntityWriterTest extends TestCase
         self::assertEquals(new InternalCategory(42), $row->category);
         self::assertEquals(new InternalOwner('ACME'), $row->owner);
         // A numeric id for an integer key is cast; a string key stays a string.
+        self::assertSame([[InternalCategory::class, 42], [InternalOwner::class, 'ACME']], $this->world->references);
+    }
+
+    public function testAToOneAssociationAlsoTakesTheRelatedRecordAReadGave(): void
+    {
+        $row = self::product('A');
+        $this->world->found = [$row];
+
+        $changed = $this->writer->update($this->withAssociations(), ['A'], [['category' => ['id' => 42, 'name' => 'Tools'], 'owner' => ['code' => 'ACME']]]);
+
+        self::assertSame(['A'], $changed);
         self::assertSame([[InternalCategory::class, 42], [InternalOwner::class, 'ACME']], $this->world->references);
     }
 

@@ -1,5 +1,17 @@
 /* @theme: admin.oro; */
 
+// A native <select> with a drawn arrow, inset from the border (the browser's own arrow sits on it).
+@mixin aaxis-select-arrow {
+    appearance: none;
+    -webkit-appearance: none;
+    -moz-appearance: none;
+    padding-right: 30px;
+    background-image: url("data:image/svg+xml;charset=utf-8,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6'%3E%3Cpath fill='%235c6b7a' d='M0 0l5 6 5-6z'/%3E%3C/svg%3E");
+    background-repeat: no-repeat;
+    background-position: right 10px center;
+    background-size: 10px 6px;
+}
+
 // Native selects in the bundle's popups: the browser's own arrow sits ~4px from the right border,
 // so it is drawn here instead, with the same inset as the text on the left side. Declarations
 // only: a nested `&` rule here has no enclosing selector (Sonar css:S8776), and the default
@@ -30,7 +42,8 @@
         flex: 1 1 auto;
     }
 
-    &__add {
+    &__add,
+    &__export {
         flex: 0 0 auto;
     }
 
@@ -1268,9 +1281,16 @@
     &__name.form-control,
     &__limit-value.form-control,
     &__menu-name.form-control,
+    &__menu-system.form-control,
     &__menu-filter.form-control {
         margin: 0;
         min-width: 0;
+    }
+
+    // Oro gives selects a fixed width; the System filter spans the dropdown like its inputs.
+    &__menu-system.form-control {
+        width: 100%;
+        @include aaxis-select-arrow;
     }
 
     &__filter.form-control {
@@ -1829,6 +1849,11 @@
             cursor: default;
         }
     }
+
+    // The delete waits for the server: a spinner before its label.
+    &__spinner {
+        margin-right: 6px;
+    }
 }
 
 
@@ -1843,6 +1868,242 @@
     flex: 1 1 auto;
     min-height: 0;
     overflow: hidden;
+}
+
+// Entities page → Export… (widgets/export-records.ts): one entity's records to a file.
+.aaxis-export {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+
+    &__row {
+        display: flex;
+        gap: 12px;
+        align-items: flex-start;
+    }
+
+    &__field {
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+        min-width: 0;
+
+        &--system {
+            flex: 0 0 34%;
+        }
+
+        &--entity,
+        &--filter {
+            flex: 1 1 auto;
+        }
+
+        &--format {
+            flex: 0 0 auto;
+        }
+    }
+
+    &__label {
+        margin: 0;
+        color: #2b3a4a;
+        font-size: 12px;
+        font-weight: font-weight('bold');
+    }
+
+    // Oro gives inputs/selects a fixed width and a bottom margin.
+    .form-control {
+        width: 100%;
+        margin: 0;
+    }
+
+    // Native selects draw their own arrow against the border: give it room, like the other combos.
+    select.form-control {
+        @include aaxis-select-arrow;
+    }
+
+    &__since {
+        display: flex;
+        gap: 6px;
+        align-items: center;
+
+        .form-control {
+            flex: 1 1 auto;
+            min-width: 0;
+        }
+
+        .btn {
+            flex: 0 0 auto;
+        }
+
+        > [hidden] {
+            display: none;
+        }
+    }
+
+    &__combo {
+        position: relative;
+    }
+
+    &__options {
+        position: absolute;
+        z-index: 20;
+        top: calc(100% + 2px);
+        left: 0;
+        right: 0;
+        max-height: 240px;
+        overflow-y: auto;
+        border: 1px solid #d6dde4;
+        border-radius: 4px;
+        background: #fff;
+        box-shadow: 0 6px 18px rgba(30, 50, 70, 0.18);
+
+        &[hidden] {
+            display: none;
+        }
+    }
+
+    &__option {
+        display: flex;
+        justify-content: space-between;
+        gap: 8px;
+        padding: 6px 10px;
+        cursor: pointer;
+
+        &:hover,
+        &.is-selected {
+            background: #eaf2fb;
+        }
+
+        &.is-empty {
+            cursor: default;
+            color: #6b7a89;
+            background: none;
+        }
+    }
+
+    &__option-system {
+        color: #6b7a89;
+        font-size: 12px;
+    }
+
+    &__attributes[hidden] {
+        display: none;
+    }
+
+    &__attributes-head {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        margin-bottom: 6px;
+    }
+
+    &__chosen {
+        flex: 1 1 auto;
+        color: #6b7a89;
+        font-size: 12px;
+    }
+
+    &__checklist {
+        display: grid;
+        grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+        gap: 2px 12px;
+        max-height: 220px;
+        overflow-y: auto;
+        padding: 8px 10px;
+        border: 1px solid #e4e9ee;
+        border-radius: 4px;
+        background: #fbfcfe;
+    }
+
+    &__attribute {
+        display: flex;
+        align-items: center;
+        gap: 4px;
+        min-width: 0;
+        margin: 0;
+        font-weight: normal;
+
+        &.is-unique {
+            color: #1b3a5b;
+        }
+    }
+
+    &__attribute-name {
+        overflow: hidden;
+        white-space: nowrap;
+        text-overflow: ellipsis;
+    }
+
+    &__unique {
+        flex: 0 0 auto;
+        padding: 0 5px;
+        border-radius: 8px;
+        background: #e4edf7;
+        color: #2b6cb0;
+        font-size: 10.5px;
+    }
+
+    &__empty {
+        grid-column: 1 / -1;
+        margin: 0;
+        color: #6b7a89;
+    }
+
+    &__formats {
+        display: flex;
+        gap: 14px;
+        min-height: 32px;
+        align-items: center;
+    }
+
+    &__format {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        margin: 0;
+        font-weight: normal;
+        white-space: nowrap;
+    }
+
+    &__filter {
+        display: flex;
+        gap: 8px;
+
+        // The mode takes what its longest label needs; the value box (and the date's OK /
+        // Cancel) the rest of the row.
+        > select {
+            flex: 0 0 38%;
+            min-width: 0;
+        }
+
+        > :not(select) {
+            flex: 1 1 auto;
+            min-width: 0;
+        }
+
+        > [hidden] {
+            display: none;
+        }
+    }
+
+    &__total {
+        margin: 0;
+        color: #1b3a5b;
+        font-weight: font-weight('bold');
+
+        &.is-error {
+            color: #c0392b;
+            font-weight: normal;
+        }
+    }
+
+    &__error {
+        margin: 0;
+        color: #c0392b;
+
+        &[hidden] {
+            display: none;
+        }
+    }
 }
 
 .aaxis-erase {
@@ -2312,8 +2573,11 @@
         white-space: nowrap;
     }
 
-    // Enabled/disabled switch (same look as the record-form modal switch).
+    // Enabled/disabled switch (same look as the record-form modal switch). Positioned, so its
+    // hidden checkbox stays inside it: placed against a scrolled panel instead, the click's focus
+    // would scroll that panel to wherever the box landed.
     &__switch {
+        position: relative;
         display: inline-flex;
         align-items: center;
         gap: 8px;

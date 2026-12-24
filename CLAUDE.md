@@ -34,7 +34,7 @@ top-level "Aaxis" menu group). Independent of the other feature bundles.
 > so the DB unique index never surfaces as a raw 500. ORM mappings deliberately do NOT declare these
 > indexes — the installer is the single source of truth for schema (matching the pre-existing
 > `logo_id` unique index).
-| `OntologyEntityAttribute` | `aaxis_ontology_entity_attribute` | name, datatype (`TYPES` const), required |
+| `OntologyEntityAttribute` | `aaxis_ontology_entity_attribute` | name, datatype (`TYPES` const), required, `enabled` (v1_24, default true; installer at v1_24 — only an INTERNAL entity's attribute can be off, see "INTERNAL entities MIRROR their Oro entity") |
 | `OntologyConnector` | `aaxis_ontology_connector` | belongs to a system; `type` ∈ sftp, rest_api, file_system, bucket, database — **all five now have a Configure popup and a Test** (`openUnsupportedPopup()` survives only as the safety net for a type added to `TYPES` before its form); JSON config authored via the per-type "Configure" popup; secret config values are masked on every read path (see "Connector config & secrets" below) |
 | `OntologyFlow` | `aaxis_ontology_flow` | name, enabled, `type` (`native` = the two fixture-seeded built-ins, read-only in the UI — gates the grid's row-click-to-edit, the editor page and the update endpoint; user flows are `flow` when their steps contain a trigger, else `subflow` — recomputed from the steps on every save via `computeType()`, never taken from the payload), JSON `design` (the flow's ONE document since v1_21 — see "Stored flow format" below: step definitions `{id, type, name, config}` + links + start + a `layout` keyed by step id; types validated against `STEP_TYPES`, names non-empty ≤64 chars and unique per flow — 422 `flow_manager.step_names_unique`; `getSteps()` is DERIVED from it — the `steps` column that held a second copy was dropped; strictly validated by the editor on load: unreadable/outdated → "corrupted" flash + empty canvas), `last_executed` (datetime NULL — stamped by `FlowDebugExecutor::touchLastExecuted()` at the START of every run with a saved flow: Run Now, each Debug step call, and the future real triggers; failed runs count, unsaved flows don't), `last_modified` (datetime NOT NULL — creation date via the entity CONSTRUCTOR, bumped by every editor save; v1_7 backfilled existing rows with the migration time), `trigger_type` (string(16) NULL — the trigger step's type cron|endpoint|entity_change, denormalized from the steps on every save via `computeTriggerType()` so the SCHEDULER selects candidates with a plain WHERE; v1_8 backfilled from the steps jsonb — that migration still names the OLD `queue` trigger, deliberately: it is applied history, fresh installs skip it (installer ≥ v1_9), and no row ever used it), `last_finished` (datetime NULL — stamped by `FlowDebugExecutor::touchLastFinished()` when a run ENDS, from a `finally` so failures stamp too; v1_9 backfilled it from `last_executed` so pre-existing rows don't look permanently running; installer at v1_9). **`last_executed` + `last_finished` are the running-state pair** — see "Flow concurrency" below |
 | `OntologyData` | `aaxis_ontology_data` | latest record; `(entity, unique_id)` unique; `payload` jsonb |
@@ -125,10 +125,24 @@ Key facts:
   entity class) have NO rows in `aaxis_ontology_data` — `read()`, `queryForFlow()` and
   `queryForFlowByAttribute()` branch to `Manager/OroEntityReader`, which selects from the Oro
   entity itself via DQL (no hydration).
-  Payload = the entity's configured attributes (names are Oro field names, enforced by the entity
-  form); NO attributes → every scalar column (`searchableFields()` exposes that resolved list —
-  the entity_list serializer ships it as `readerAttributes`). To-one associations become the
-  related id (`IDENTITY()`), to-many are skipped, date/datetime/time are formatted per Doctrine
+  Payload = the entity's configured attributes that are switched ON (names are Oro field names,
+  enforced by the entity form; an attribute switched OFF is left out of every read, search and
+  write — all of them off reads nothing, never "every column"); NO attributes → every scalar column (`searchableFields()` exposes that resolved list —
+  the entity_list serializer ships it as `readerAttributes`). RELATIONS read as the RELATED
+  RECORDS (2026-12-23 — to-one used to be the bare id, to-many skipped): a to-one attribute the
+  related object (null when unset; `{<id>: x}` when that record cannot be read), a to-many one
+  (many-to-many / one-to-many, owner with a single identifier) the LIST of related objects
+  (`[]` for none). `prepare()` keeps `IDENTITY(e.x)` for to-one and selects the owner id as
+  `aaxis_owner_id` for to-many; `finish()` runs one lookup per relation attribute per read
+  (`relatedRecords` by id IN / `relatedLists` by JOIN), chunked 1000 ids, then rebuilds each
+  payload in the attributes' order. A related object = the target's own COLUMNS, identifier
+  first, ONE level deep (its relations are not followed), minus `serialized_data` and
+  credential-like names (`SENSITIVE`: password|salt|secret|token|credential|api_key|private_key —
+  a Customer's owner is a User, whose hash and salt must not reach payloads). braskem7: 8,907
+  customers with owner (User, 36 columns) + operation (CRMOperation) in 61ms. ⚠️ A flow / script
+  that used a to-one attribute as a bare id must now read `.id`. The writer accepts the object
+  back (it writes only its id); to-many attributes are READ-ONLY: `readByAttribute` refuses them,
+  order-by falls back, the writer leaves them out. Date/datetime/time are formatted per Doctrine
   type (`Y-m-d` / ATOM / `H:i:s`). By-id compares the entity's `unique_attribute` column (a
   non-numeric id against an integer column is "not found", not a DB error); by-attribute
   (`readByAttribute`) compares any payload field's column and treats a value the column type
@@ -462,6 +476,89 @@ page is the exception — it uses a normal Oro datagrid + server-side CRUD.
   line — an oro-common behaviour); then the attributes collection with
   `fill: true`, so ONLY its rows scroll while the fields above, the "Attributes" title and the
   Add attribute button stay in view (oro-common ≥ the release carrying `FormField.fill`).
+- **INTERNAL entities MIRROR their Oro entity** (2026-12-23): picking the Oro entity class loads
+  EVERY readable field as an attribute (`mirrorOroEntity`; datatype mapped, required false — the
+  server still forces the unique one) and the attribute list is READ-ONLY (oro-common collection
+  `readonly`: text cells over hidden carriers, no Add, rows only removable) with a
+  **Refresh from entity** button (collection `reload`) → `refreshAttributes()`: re-reads the Oro
+  entity past the cache, keeps the rows whose field still exists (datatype as the entity says
+  now), drops the vanished ones and appends the readable fields the form has NOT decided on yet.
+  Refresh answers `{rows, message}` (oro-common `ReloadResult`): "N new attribute(s) found" or
+  "No new attributes found" (+ "N … removed") shown beside the button, and the rows it added stay
+  light green (`rowClass` → `aaxis-rfm__collection-row--new`, `formAdded`) until submit.
+  Each row has an **Enabled** switch (2026-12-23 — relations read as whole records, and some are
+  big: on braskem7's Customer, 50 records weigh 983 KB, `users` 433 KB of it, `salesRepresentatives`
+  211 KB, `addresses` 159 KB): the column stays a real switch in the readonly list (oro-common
+  `editable`), a row switched off is muted (`dimsRow`) and its attribute is left out of every
+  read (`OroEntityReader::payloadFields`, so `readerAttributes`, the export checklist, the flow
+  reader's pickers and the writer follow), yet stays listed — unlike Remove, which hides it. The
+  unique attribute is always on: its switch is locked (`disabledWhen`), a new unique pick turns
+  its row on, and the server forces it (and every external attribute) on. Saved as
+  `OntologyEntityAttribute::enabled`; Refresh keeps each row's switch, new rows come in on.
+  WAITS + REFUSALS (2026-12-23): the form OPENS AT ONCE — an internal entity's edit used to wait
+  for the Oro entity list + its fields before opening — and says what it waits for with
+  oro-common's `busy()` veil: `loading_entity` (opening), `loading_entities` (OroCommerce picked),
+  `loading_attributes` (an entity picked), only when a request is actually needed
+  (`internalDataPending`; the lists are cached). A failed read is told in the form's error box
+  (`oro_entities_load_error` / `oro_fields_load_error`) and NOT cached — the old code quietly
+  cached `[]` and showed an empty list. The Name list leaves out the Oro entities the system
+  already has (`entityOptions(current, systemId)`; the edited entity's own one stays —
+  `formEntityId`), and `save()` refuses a name the system already has before any request
+  (`name_taken`; the server's 422 `name_unique` stays). Grid reloads show `setFetching`, the
+  delete button spins while it waits.
+  "Decided on" = `formKnown`: the entity's attributes + its `hiddenAttributes` (v1_23, JSONB list
+  on `aaxis_ontology_entity`; `OntologyEntity::setHiddenAttributes` keeps distinct non-empty
+  names) — set to the whole readable list on a fresh pick or a Refresh. Saving sends
+  `hiddenAttributes = formKnown − rows`, so a removed field stays out across sessions while a
+  field CREATED in Oro later comes in on the next Refresh (external entities always save `[]`).
+  The Unique attribute is a select of the entity's UNIQUE fields (`OroEntityDefinition::
+  uniqueFields`: identifier, `unique` column mappings, single-column unique constraints by
+  column or field, unique one-to-one join columns), defaulting to the first (the identifier);
+  the server refuses another (`unique_attribute_not_unique`) unless the entity already had that
+  value (saved before the rule), and the form keeps showing such a value. Storage stays disabled
+  (the records are the Oro table). Everything about the Oro class comes from
+  `Manager/OroEntityDefinition` (built per call by the controller; `fieldOptions` / `readableFields`
+  — what `OroEntityReader` can read: columns, single-join to-one links and to-many relations;
+  serialized extend fields are left out; each field's DATATYPE comes from its Doctrine mapping
+  (`datatypeOf`: a column by its type, a to-one relation `object`, a to-many one `array` — the new
+  `OntologyEntityAttribute::TYPE_ARRAY`, a JSON list, validated with `array_is_list` and, like
+  `object`, never expanded by the reconciler; Oro's type name only as the fallback — `undefined`
+  was showing for every relation, `guid` and `money_value`) / `uniqueFields` /
+  `hasModifiedField` = a datetime
+  `updatedAt`), served together by `aaxis_ontology_entity_oro_fields` as `{fields, readable,
+  unique, modified}`. Probed on braskem7: Product → 38 readable of 78 fields (before to-many counted), unique `id` (+ its
+  one-to-one `primaryUnitPrecision`); User → `id`, `username`, `email`.
+- **Export…** (2026-12-23, button before "+ Entity", shown with `aaxis_ontology_data_view`):
+  `widgets/export-records.ts` (`ExportRecordsDialog`, over the page's loaded entities): System
+  (optional, focused on open — the entity list opens only when ITS box gets the focus) | Entity
+  (type-to-filter, picks on pointerdown, Enter takes the first match) on one row; selects get a
+  drawn arrow inset from the border (`aaxis-select-arrow` mixin, also the playground's System); the entity's `readerAttributes` as a checklist — the unique attribute first, checked and
+  locked — with Select all / none (Export needs ONE besides the unique id); format JSON / CSV /
+  Excel (.xlsx) on the row BELOW the Records row (which gets the full width): all | max rows (the
+  N most recently changed) | changed after (a LOCAL datetime-local sent as UTC ISO; disabled for
+  an entity without `canFilterModified`, which the list serializes). The date APPLIES ON OK (or
+  Enter) and reverts on Cancel (or Escape, which then does not close the dialog): `since` is the
+  confirmed value the count and the export use; OK / Cancel show while the box differs, and
+  Export stays disabled meanwhile (`since_pending`). The count line above Cancel / Export
+  follows every change (`aaxis_ontology_entity_export_count`, typed values debounced 350ms,
+  stale answers dropped by generation). Export: where `showSaveFilePicker` exists the save
+  dialog opens ON THE CLICK (it needs the user gesture) and the answer is streamed chunk by
+  chunk into the file; elsewhere it is collected into a Blob and downloaded under the name of
+  the response's Content-Disposition; a progress line counts the bytes. Server:
+  `POST /entities/api/{id}/export` (`aaxis_ontology_entity_export`, CSRF, entity VIEW +
+  `OntologyData` VIEW) validates BEFORE streaming (422 `{message}`) and answers a
+  `StreamedResponse` attachment `<entity | Oro short class>_<UTC Ymd-His>.<ext>` with
+  `X-Accel-Buffering: no`. `Manager/EntityRecordExporter`: parse (attributes ⊂ the entity's
+  readable ones, unique first then the entity's order; limit ≥ 1 XOR since), count, read MOST
+  RECENTLY CHANGED first — table records in KEYSET batches of 500 over `(entity_id, updated_at,
+  id)` (`(updated_at, id) < (:lastAt, :lastId)`), internal ones via `OroEntityReader::readRecent`
+  / `countRecent` (`updatedAt DESC` then identifier DESC; `since` refused without updatedAt),
+  bucket ones listed + filtered + sorted in PHP — and write JSON (a list, one record per line),
+  CSV (header + `fputcsv`, booleans true/false) or XLSX (OpenSpout, spooled to a temp file then
+  copied; cells over Excel's 32767 characters cut). `Manager/PayloadProjection` keeps the chosen
+  attributes: dotted paths go through objects and INTO each element of a list; `project()` keeps
+  the shape (JSON), `cell()` one value per column (objects/lists as JSON text). braskem7:
+  digibee-orders (30k records, 5 attributes) → JSON 1.3s / 5.2 MB, CSV 0.8s, XLSX 1.7s.
 
 ### Data Playground page (2026-11-24)
 
@@ -494,6 +591,10 @@ left (~20%: filter, New, own + public ones — globe, owner name). Right:
   "Limit rows" is different on purpose: there it SAMPLES the input.
 There is NO format selector: the script's own `output` header decides it (server-side
 `DwlOutputFormatter`, as in the Entities popup).
+- The input dropdown (2026-12-23) has an optional **System** select (native, `no-uniform`)
+  before the entity filter: "All systems" or one of the systems the entities belong to, which
+  narrows the list; the choice is kept for the next input while the page is open
+  (`menuSystem`).
 - INPUTS (`DwlInputs`, shared by run and save): a list of ≤ 10 `{entityId, name}`. The name must
   be a DWL variable — `[A-Za-z_]\w*`, ≤ 64, NOT one of the lexer's keywords (case-insensitive;
   `DwlInputs::KEYWORDS` mirrors `Dwl/Language/Lexer::KEYWORDS`, and the page's `DWL_KEYWORDS`

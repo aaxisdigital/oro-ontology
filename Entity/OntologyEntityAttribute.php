@@ -22,6 +22,8 @@ class OntologyEntityAttribute
     public const string TYPE_TIME = 'time';
     public const string TYPE_DATETIME = 'datetime';
     public const string TYPE_OBJECT = 'object';
+    /** A JSON list (e.g. an Oro to-many relation: the ids of the related records). */
+    public const string TYPE_ARRAY = 'array';
     public const string TYPE_UNDEFINED = 'undefined';
 
     public const array TYPES = [
@@ -32,6 +34,7 @@ class OntologyEntityAttribute
         self::TYPE_TIME,
         self::TYPE_DATETIME,
         self::TYPE_OBJECT,
+        self::TYPE_ARRAY,
         self::TYPE_UNDEFINED,
     ];
 
@@ -52,6 +55,13 @@ class OntologyEntityAttribute
 
     #[ORM\Column(name: 'required', type: Types::BOOLEAN, options: ['default' => false])]
     private bool $required = false;
+
+    /**
+     * An INTERNAL-system entity's attribute that is switched off stays in the entity's list but is
+     * left out of every read (and write) of its records. External entities' attributes are always on.
+     */
+    #[ORM\Column(name: 'enabled', type: Types::BOOLEAN, options: ['default' => true])]
+    private bool $enabled = true;
 
     public function getId(): ?int
     {
@@ -102,6 +112,18 @@ class OntologyEntityAttribute
     public function setRequired(bool $required): self
     {
         $this->required = $required;
+
+        return $this;
+    }
+
+    public function isEnabled(): bool
+    {
+        return $this->enabled;
+    }
+
+    public function setEnabled(bool $enabled): self
+    {
+        $this->enabled = $enabled;
 
         return $this;
     }

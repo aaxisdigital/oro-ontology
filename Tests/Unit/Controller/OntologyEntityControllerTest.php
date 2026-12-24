@@ -10,6 +10,7 @@ use Aaxis\Bundle\OntologyBundle\Entity\OntologyData;
 use Aaxis\Bundle\OntologyBundle\Entity\OntologyEntity;
 use Aaxis\Bundle\OntologyBundle\Entity\OntologyEntityAttribute;
 use Aaxis\Bundle\OntologyBundle\Entity\OntologySystem;
+use Aaxis\Bundle\OntologyBundle\Exception\OntologyApiException;
 use Aaxis\Bundle\OntologyBundle\Manager\BucketEntityDataStore;
 use Aaxis\Bundle\OntologyBundle\Manager\DwlOutputFormatter;
 use Aaxis\Bundle\OntologyBundle\Manager\DwlScriptGuard;
@@ -18,6 +19,7 @@ use Aaxis\Bundle\OntologyBundle\Manager\OroEntityReader;
 use Aaxis\Bundle\OntologyBundle\Tests\Unit\Controller\Fixtures\ControllerKit;
 use Oro\Bundle\EntityBundle\Provider\EntityFieldProvider;
 use Oro\Bundle\EntityBundle\Provider\EntityProvider;
+use Doctrine\ORM\Mapping\ClassMetadata;
 use PHPUnit\Framework\MockObject\MockObject;
 use PHPUnit\Framework\TestCase;
 use Symfony\Component\HttpFoundation\Request;
@@ -145,11 +147,11 @@ class OntologyEntityControllerTest extends TestCase
         self::assertSame(
             [
                 'id' => 10, 'name' => 'Order', 'displayName' => 'Order', 'uniqueAttribute' => 'id', 'enabled' => true, 'storageMode' => 'default',
-                'systemId' => 1, 'systemName' => 'ERP', 'attributeCount' => 3,
+                'hiddenAttributes' => [], 'canFilterModified' => true, 'systemId' => 1, 'systemName' => 'ERP', 'attributeCount' => 3,
                 'attributes' => [
-                    ['name' => 'id', 'datatype' => 'text', 'required' => true],
-                    ['name' => 'qty', 'datatype' => 'number', 'required' => false],
-                    ['name' => ' ', 'datatype' => 'text', 'required' => false],
+                    ['name' => 'id', 'datatype' => 'text', 'required' => true, 'enabled' => true],
+                    ['name' => 'qty', 'datatype' => 'number', 'required' => false, 'enabled' => true],
+                    ['name' => ' ', 'datatype' => 'text', 'required' => false, 'enabled' => true],
                 ],
                 'readerAttributes' => ['id', 'qty'],
                 'recordCount' => 7, 'flowCount' => 0,
@@ -258,8 +260,42 @@ class OntologyEntityControllerTest extends TestCase
     {
         $this->fieldProvider->expects(self::never())->method('getEntityFields');
 
-        self::assertSame(['fields' => []], ControllerKit::decode($this->controller->oroFieldsAction(Request::create('/?entity=%20'))));
-        self::assertSame(['fields' => []], ControllerKit::decode($this->controller->oroFieldsAction(Request::create('/'))));
+        $none = ['fields' => [], 'readable' => [], 'unique' => [], 'modified' => false];
+        self::assertSame($none, ControllerKit::decode($this->controller->oroFieldsAction(Request::create('/?entity=%20'))));
+        self::assertSame($none, ControllerKit::decode($this->controller->oroFieldsAction(Request::create('/'))));
+    }
+
+    /** Oro\Product: id (identifier), sku (unique), name and updatedAt columns, units (to-many). */
+    private function serveProductDefinition(): void
+    {
+        $md = new ClassMetadata('Oro\\Product');
+        $md->mapField(['fieldName' => 'id', 'type' => 'integer', 'id' => true]);
+        $md->mapField(['fieldName' => 'sku', 'type' => 'string', 'unique' => true]);
+        $md->mapField(['fieldName' => 'name', 'type' => 'string']);
+        $md->mapField(['fieldName' => 'updatedAt', 'type' => 'datetime']);
+        $md->setIdentifier(['id']);
+        $md->mapOneToMany(['fieldName' => 'units', 'targetEntity' => 'Oro\\Unit', 'mappedBy' => 'product']);
+        $this->kit->orm->em->method('getClassMetadata')->willReturn($md);
+        $this->fieldProvider->method('getEntityFields')->willReturnCallback(static fn (string $class): array => $class === 'Oro\\Product'
+            ? [['name' => 'id', 'type' => 'integer'], ['name' => 'sku', 'type' => 'string', 'label' => 'SKU'], ['name' => 'name', 'type' => 'string'], ['name' => 'units', 'type' => 'oneToMany']]
+            : []);
+    }
+
+    public function testTheOroFieldPickerAlsoTellsTheReadableAndUniqueFieldsAndTheModificationTime(): void
+    {
+        $this->serveProductDefinition();
+
+        $body = ControllerKit::decode($this->controller->oroFieldsAction(Request::create('/?entity=Oro%5CProduct')));
+
+        self::assertSame(['id', 'sku', 'name', 'units'], array_column($body['fields'], 'value'));
+        self::assertSame([
+            ['value' => 'id', 'label' => 'id', 'datatype' => 'number'],
+            ['value' => 'sku', 'label' => 'SKU', 'datatype' => 'text'],
+            ['value' => 'name', 'label' => 'name', 'datatype' => 'text'],
+            ['value' => 'units', 'label' => 'units', 'datatype' => 'array'],
+        ], $body['readable']);
+        self::assertSame(['id', 'sku'], $body['unique']);
+        self::assertTrue($body['modified']);
     }
 
     // --- save ---------------------------------------------------------------------------------
@@ -295,10 +331,10 @@ class OntologyEntityControllerTest extends TestCase
         $entity = ControllerKit::decode($response)['entity'];
         self::assertSame(['Order', 'orderId', false, 'db', 1], [$entity['name'], $entity['uniqueAttribute'], $entity['enabled'], $entity['storageMode'], $entity['systemId']]);
         self::assertSame([
-            ['name' => 'orderId', 'datatype' => 'text', 'required' => true],
-            ['name' => 'qty', 'datatype' => 'number', 'required' => true],
-            ['name' => 'weird', 'datatype' => 'undefined', 'required' => false],
-            ['name' => 'plain', 'datatype' => 'undefined', 'required' => false],
+            ['name' => 'orderId', 'datatype' => 'text', 'required' => true, 'enabled' => true],
+            ['name' => 'qty', 'datatype' => 'number', 'required' => true, 'enabled' => true],
+            ['name' => 'weird', 'datatype' => 'undefined', 'required' => false, 'enabled' => true],
+            ['name' => 'plain', 'datatype' => 'undefined', 'required' => false, 'enabled' => true],
         ], $entity['attributes']);
         self::assertSame(1, $this->kit->orm->flushes);
         self::assertCount(1, $this->kit->orm->persisted);
@@ -421,9 +457,7 @@ class OntologyEntityControllerTest extends TestCase
         $oro = self::system(2, 'OroCommerce', false);
         $this->serveLookups($oro);
         $this->entityProvider->method('getEntity')->willReturn(['label' => 'Product']);
-        $this->fieldProvider->method('getEntityFields')->willReturnCallback(static fn (string $class): array => $class === 'Oro\\Product'
-            ? [['name' => 'id', 'type' => 'integer'], ['name' => 'sku', 'type' => 'string']]
-            : []);
+        $this->serveProductDefinition();
         $this->reader->method('searchableFields')->willReturn(['id', 'sku']);
         $base = ['systemId' => 2, 'uniqueAttribute' => 'id'];
 
@@ -435,9 +469,69 @@ class OntologyEntityControllerTest extends TestCase
         self::assertSame(422, $badField->getStatusCode());
         self::assertSame('aaxis.ontology.entity_manager.attribute_not_oro_field|{"{{ name }}":"nope"}', ControllerKit::decode($badField)['message']);
 
-        $good = $this->controller->apiCreateAction(self::post(['name' => 'Oro\\Product', 'attributes' => [['name' => 'sku']]] + $base));
+        $notUnique = $this->controller->apiCreateAction(self::post(['name' => 'Oro\\Product', 'attributes' => [['name' => 'sku']], 'uniqueAttribute' => 'name'] + $base));
+        self::assertSame(422, $notUnique->getStatusCode());
+        self::assertSame('aaxis.ontology.entity_manager.unique_attribute_not_unique|{"{{ name }}":"name"}', ControllerKit::decode($notUnique)['message']);
+
+        $good = $this->controller->apiCreateAction(self::post(['name' => 'Oro\\Product', 'attributes' => [['name' => 'sku']], 'hiddenAttributes' => ['name', ' ', 'name', 'units']] + $base));
         self::assertSame(200, $good->getStatusCode());
-        self::assertSame('Product', ControllerKit::decode($good)['entity']['displayName']);
+        $entity = ControllerKit::decode($good)['entity'];
+        self::assertSame(['Product', ['name', 'units'], true], [$entity['displayName'], $entity['hiddenAttributes'], $entity['canFilterModified']]);
+    }
+
+    public function testAnInternalEntityMayKeepAUniqueAttributeItHadBeforeTheRule(): void
+    {
+        $oro = self::system(2, 'OroCommerce', false);
+        $legacy = self::entity(20, 'Oro\\Product', $oro, ['name' => 'text'])->setUniqueAttribute('name');
+        $this->serveLookups($oro, $legacy);
+        $this->serveProductDefinition();
+        $this->reader->method('searchableFields')->willReturn(['name']);
+
+        $kept = $this->controller->apiUpdateAction($legacy, self::post(['name' => 'Oro\\Product', 'systemId' => 2, 'uniqueAttribute' => 'name', 'attributes' => [['name' => 'name']]], 'PUT'));
+        self::assertSame(200, $kept->getStatusCode());
+
+        $legacy->setUniqueAttribute('name');
+        $changed = $this->controller->apiUpdateAction($legacy, self::post(['name' => 'Oro\\Product', 'systemId' => 2, 'uniqueAttribute' => 'units', 'attributes' => []], 'PUT'));
+        self::assertSame(422, $changed->getStatusCode());
+    }
+
+    public function testAnInternalEntitySavesItsAttributesSwitchesButAlwaysReadsTheUniqueOne(): void
+    {
+        $oro = self::system(2, 'OroCommerce', false);
+        $this->serveLookups($oro);
+        $this->serveProductDefinition();
+        $this->reader->method('searchableFields')->willReturn(['id', 'sku']);
+
+        $response = $this->controller->apiCreateAction(self::post(['name' => 'Oro\\Product', 'systemId' => 2, 'uniqueAttribute' => 'id', 'attributes' => [
+            ['name' => 'id', 'enabled' => false], ['name' => 'sku', 'enabled' => true], ['name' => 'units', 'enabled' => false], ['name' => 'name'],
+        ]]));
+
+        self::assertSame(200, $response->getStatusCode());
+        $attributes = ControllerKit::decode($response)['entity']['attributes'];
+        self::assertSame(
+            ['id' => true, 'sku' => true, 'units' => false, 'name' => true],
+            array_column($attributes, 'enabled', 'name')
+        );
+    }
+
+    public function testAnExternalEntitysAttributesAreAlwaysOn(): void
+    {
+        $erp = self::system(1, 'ERP');
+        $this->serveLookups($erp);
+
+        $response = $this->controller->apiCreateAction(self::post(['name' => 'Order', 'systemId' => 1, 'uniqueAttribute' => 'id', 'attributes' => [['name' => 'total', 'enabled' => false]]]));
+
+        self::assertSame([true], array_column(ControllerKit::decode($response)['entity']['attributes'], 'enabled'));
+    }
+
+    public function testAnExternalEntityHidesNothing(): void
+    {
+        $erp = self::system(1, 'ERP');
+        $this->serveLookups($erp);
+
+        $response = $this->controller->apiCreateAction(self::post(['name' => 'Order', 'systemId' => 1, 'uniqueAttribute' => 'id', 'hiddenAttributes' => ['x']]));
+
+        self::assertSame([], ControllerKit::decode($response)['entity']['hiddenAttributes']);
     }
 
     public function testDeleteRemovesTheEntity(): void
@@ -727,6 +821,114 @@ class OntologyEntityControllerTest extends TestCase
 
         self::assertSame(422, $response->getStatusCode());
         self::assertSame(['success' => false, 'message' => 'Choose "All records" or a filter.'], ControllerKit::decode($response));
+    }
+
+    // --- export -------------------------------------------------------------------------------
+
+    public function testExportingNeedsToReadTheRecordContent(): void
+    {
+        $order = self::entity(10, 'Order', self::system(1, 'ERP'));
+
+        self::assertSame(403, $this->controller->exportCountAction($order, Request::create('/'))->getStatusCode());
+        self::assertSame(403, $this->controller->exportAction($order, self::post(['format' => 'json', 'attributes' => ['qty']]))->getStatusCode());
+    }
+
+    public function testTheExportCountFollowsTheFilter(): void
+    {
+        $this->kit->granted[] = self::VIEW_DATA;
+        $order = self::entity(10, 'Order', self::system(1, 'ERP'));
+        $this->kit->orm->connection->method('fetchOne')->willReturn(40);
+
+        self::assertSame(['success' => true, 'total' => 5], ControllerKit::decode($this->controller->exportCountAction($order, Request::create('/?limit=5'))));
+        $refused = $this->controller->exportCountAction($order, Request::create('/?limit=0'));
+        self::assertSame(422, $refused->getStatusCode());
+        self::assertStringContainsString('at least 1', ControllerKit::decode($refused)['message']);
+    }
+
+    public function testAnInternalEntityWithoutUpdatedAtCannotBeCountedSinceADate(): void
+    {
+        $this->kit->granted[] = self::VIEW_DATA;
+        $product = self::entity(11, 'Oro\\Product', self::system(2, 'OroCommerce', false));
+        $this->reader->method('countRecent')->willThrowException(new OntologyApiException('no modification time', 422, 'internal_entity_unreadable'));
+
+        $response = $this->controller->exportCountAction($product, Request::create('/?since=2026-12-01T00:00:00Z'));
+
+        self::assertSame(422, $response->getStatusCode());
+    }
+
+    public function testAnExportStreamsTheChosenAttributesAsAnAttachment(): void
+    {
+        $this->kit->granted[] = self::VIEW_DATA;
+        $order = self::entity(10, 'Order', self::system(1, 'ERP'), ['id' => 'text', 'qty' => 'number', 'note' => 'text']);
+        $this->kit->orm->connection->method('fetchAllAssociative')->willReturnOnConsecutiveCalls(
+            [['id' => 1, 'updated_at' => '2026-12-10 10:00:00', 'payload' => '{"id": "A", "qty": 2, "note": "n"}']],
+            []
+        );
+
+        $response = $this->controller->exportAction($order, self::post(['format' => 'csv', 'attributes' => ['qty']]));
+        ob_start();
+        $response->sendContent();
+        $body = (string) ob_get_clean();
+
+        self::assertSame(200, $response->getStatusCode());
+        self::assertSame("id,qty\nA,2\n", $body);
+        self::assertSame('text/csv', $response->headers->get('Content-Type'));
+        self::assertMatchesRegularExpression('/^attachment; filename=Order_\d{8}-\d{6}\.csv$/', (string) $response->headers->get('Content-Disposition'));
+        self::assertSame('no', $response->headers->get('X-Accel-Buffering'));
+    }
+
+    public function testAnExportFileOfAnOroEntityIsNamedAfterItsShortClassName(): void
+    {
+        $this->kit->granted[] = self::VIEW_DATA;
+        $this->serveProductDefinition();
+        $product = self::entity(11, 'Oro\\Product', self::system(2, 'OroCommerce', false));
+        $this->reader->method('searchableFields')->willReturn(['id', 'sku']);
+
+        $response = $this->controller->exportAction($product, self::post(['format' => 'xlsx', 'attributes' => ['sku'], 'since' => '2026-12-01T00:00:00Z']));
+
+        self::assertSame('application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', $response->headers->get('Content-Type'));
+        self::assertMatchesRegularExpression('/filename=Product_\d{8}-\d{6}\.xlsx$/', (string) $response->headers->get('Content-Disposition'));
+    }
+
+    /**
+     * @dataProvider refusedExports
+     *
+     * @param array<string, mixed>|string $body
+     */
+    public function testARefusedExportAnswers422BeforeStreaming(array|string $body, string $message): void
+    {
+        $this->kit->granted[] = self::VIEW_DATA;
+        $order = self::entity(10, 'Order', self::system(1, 'ERP'), ['id' => 'text', 'qty' => 'number']);
+
+        $response = $this->controller->exportAction($order, self::post($body));
+
+        self::assertSame(422, $response->getStatusCode());
+        self::assertStringContainsString($message, ControllerKit::decode($response)['message']);
+    }
+
+    /**
+     * @return iterable<string, array{array<string, mixed>|string, string}>
+     */
+    public static function refusedExports(): iterable
+    {
+        yield 'not JSON' => ['{', 'export format'];
+        yield 'only the unique id' => [['format' => 'json', 'attributes' => ['id']], 'besides the unique id'];
+        yield 'an attribute it lacks' => [['format' => 'json', 'attributes' => ['ghost']], '"ghost" is not an attribute'];
+    }
+
+    public function testAnOroEntityWithoutUpdatedAtRefusesADateFilter(): void
+    {
+        $this->kit->granted[] = self::VIEW_DATA;
+        $md = new ClassMetadata('Oro\\Plain');
+        $md->mapField(['fieldName' => 'id', 'type' => 'integer', 'id' => true]);
+        $this->kit->orm->em->method('getClassMetadata')->willReturn($md);
+        $plain = self::entity(12, 'Oro\\Plain', self::system(2, 'OroCommerce', false));
+        $this->reader->method('searchableFields')->willReturn(['id', 'code']);
+
+        $response = $this->controller->exportAction($plain, self::post(['format' => 'json', 'attributes' => ['code'], 'since' => '2026-12-01T00:00:00Z']));
+
+        self::assertSame(422, $response->getStatusCode());
+        self::assertStringContainsString('no modification time', ControllerKit::decode($response)['message']);
     }
 
     public function testItSubscribesToTheServicesItUses(): void

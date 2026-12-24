@@ -5,9 +5,10 @@ import messenger from 'oroui/js/messenger';
 import BaseComponent from 'oroui/js/app/components/base/component';
 import DataGrid, {GridAction, navigateTo} from 'aaxiscommon/js/app/widgets/data-grid';
 import Dialog from 'aaxiscommon/js/app/widgets/dialog';
-import RecordFormModal, {FieldChangeContext, FormField, SelectOption, SelectPickerApi} from 'aaxiscommon/js/app/widgets/record-form-modal';
+import RecordFormModal, {FieldChangeContext, FormField, ReloadResult, SelectOption, SelectPickerApi} from 'aaxiscommon/js/app/widgets/record-form-modal';
 import DwlPlayground from '../widgets/dwl-playground';
 import EraseRecordsDialog from '../widgets/erase-records';
+import ExportRecordsDialog from '../widgets/export-records';
 import {apiFetch, bindGridToolbar, setRefreshBusy, takeQueryParam} from './component-support';
 
 interface OntologyEntityOptions {
@@ -35,6 +36,8 @@ interface AttributeRecord {
     name: string;
     datatype: string;
     required: boolean;
+    /** Internal entities: false = kept in the list but left out of every read. */
+    enabled?: boolean;
 }
 
 interface EntityRecord {
@@ -48,6 +51,12 @@ interface EntityRecord {
     systemName: string | null;
     attributeCount: number;
     attributes: AttributeRecord[];
+    /** Internal entities: the Oro fields removed from the mirrored attribute list. */
+    hiddenAttributes?: string[];
+    /** Whether records can be filtered by their last change (Export…). */
+    canFilterModified?: boolean;
+    /** What a read can address (internal: the readable Oro fields). */
+    readerAttributes?: string[];
     /** Stored records (ontology data for external systems, the OroCommerce table for internal). */
     recordCount: number;
     /** How many flows reference this entity (not implemented yet — currently 0). */
@@ -61,6 +70,26 @@ interface OroField {
     datatype: string;
 }
 
+/** What an OroCommerce entity offers (`aaxis_ontology_entity_oro_fields`). */
+interface OroDefinition {
+    /** Every field Oro lists. */
+    fields: OroField[];
+    /** The fields a record carries: what the attribute list mirrors. */
+    readable: OroField[];
+    /** The fields the unique attribute may be. */
+    unique: string[];
+    /** Whether records keep a modification time. */
+    modified: boolean;
+}
+
+/** A row of the attributes collection as the form holds it. */
+interface AttributeRow {
+    name: string;
+    datatype: string;
+    required: boolean;
+    enabled: boolean;
+}
+
 /**
  * Entity management page, built on the reusable DataGrid + RecordFormModal widgets. Entities own a
  * 1:N collection of attributes edited inline in the record form.
@@ -71,12 +100,24 @@ class OntologyEntityComponent extends BaseComponent {
     private grid!: DataGrid;
     private systems: SelectOption[] = [];
     private datatypes: SelectOption[] = [];
+    /** The entities of the last load (Export… picks among them). */
+    private records: EntityRecord[] = [];
     /** systemId (as string) -> whether that system is external. Internal systems drive the combobox UI. */
     private systemExternalById: Record<string, boolean> = {};
     /** OroCommerce entity options for internal systems; null until first loaded. */
     private oroEntities: SelectOption[] | null = null;
-    /** Cache of an OroCommerce entity class -> its selectable fields. */
-    private oroFieldsByEntity: Record<string, OroField[]> = {};
+    /** Cache of an OroCommerce entity class -> what it offers (fields, readable, unique). */
+    private oroDefinitions: Record<string, OroDefinition> = {};
+    /**
+     * The open form of an INTERNAL entity: the Oro fields already decided on — kept as attributes
+     * or removed (hidden). A Refresh adds the readable fields NOT in it; saving hides those in it
+     * that are no longer rows. Null while no such form is open. Assigned per form (openForm).
+     */
+    private formKnown: Set<string> | null = null;
+    /** The open form's attributes a Refresh brought in: highlighted until the form is submitted. */
+    private formAdded: Set<string> = new Set();
+    /** The entity the open form edits (null: a new one) — its own name stays pickable. */
+    private formEntityId: number | null = null;
     /**
      * `?system=` seeds the grid filter once; later refreshes must not re-impose it. Declared with
      * `!` and assigned in initialize() — a field initializer would run AFTER the base constructor
@@ -149,6 +190,10 @@ class OntologyEntityComponent extends BaseComponent {
         this.grid.mount(this.$el.find('[data-role="list"]'));
 
         this.$el.on('click.aaxisOntologyEntity', '[data-role="add"]', this.onAdd.bind(this));
+        this.$el.on('click.aaxisOntologyEntity', '[data-role="export"]', (e: any) => {
+            e.preventDefault();
+            this.openExport();
+        });
         bindGridToolbar(this.$el, 'aaxisOntologyEntity', () => this.load(), () => this.grid);
 
         this.load();
@@ -156,16 +201,21 @@ class OntologyEntityComponent extends BaseComponent {
 
     private load(): void {
         this.setBusy(true);
+        this.grid.setFetching(true);
         fetch(routing.generate('aaxis_ontology_entity_list'), {credentials: 'same-origin'})
             .then(r => r.json())
             .then((data: {entities: EntityRecord[]; systems: SystemOption[]; datatypes: SelectOption[]}) => {
                 this.applySystems(data.systems || []);
                 this.datatypes = data.datatypes || [];
-                this.grid.setRows(data.entities || []);
+                this.records = data.entities || [];
+                this.grid.setRows(this.records);
                 this.applySystemFromUrl();
             })
             .catch(() => messenger.notificationFlashMessage('error', __('aaxis.ontology.entity_manager.load_error')))
-            .finally(() => this.setBusy(false));
+            .finally(() => {
+                this.setBusy(false);
+                this.grid.setFetching(false);
+            });
     }
 
     /** Takes a fresh systems list: the System picker's options and which ones are external. */
@@ -281,31 +331,51 @@ class OntologyEntityComponent extends BaseComponent {
         }).open();
     }
 
+    /** "Export…": one entity's records, chosen attributes only, to a file ({@see ExportRecordsDialog}). */
+    private openExport(): void {
+        new ExportRecordsDialog({entities: this.records, systems: this.systems}).open();
+    }
+
     private onAdd(): void {
         this.openForm(null);
     }
 
     private openForm(entity: EntityRecord | null): void {
+        this.formAdded = new Set();
+        this.formEntityId = entity ? entity.id : null;
+        // What an internal entity has decided on: its attributes plus the fields it hid.
+        this.formKnown = new Set([
+            ...(entity?.attributes || []).map(a => a.name),
+            ...(entity?.hiddenAttributes || [])
+        ]);
         const values: Record<string, any> = entity
             ? {
                 name: entity.name, systemId: String(entity.systemId ?? ''),
                 uniqueAttribute: entity.uniqueAttribute ?? '', enabled: entity.enabled,
                 storageMode: entity.storageMode || 'default',
-                attributes: entity.attributes
+                attributes: (entity.attributes || []).map(a => ({...a, enabled: a.enabled !== false}))
             }
             : {enabled: true, storageMode: 'default', attributes: []};
 
-        // Editing an internal-system entity: preload the OroCommerce entity list and this entity's
-        // fields so the comboboxes render populated, then open.
+        const modal = this.openModal(entity, values);
+        // Editing an internal-system entity: the form opens at once and WAITS — visibly — for the
+        // OroCommerce entity list and this entity's fields, then fills its comboboxes.
         const systemId = String(values.systemId ?? '');
-        if (systemId !== '' && this.isInternal(systemId)) {
-            this.ensureInternalData(String(values.name ?? '')).then(() => this.openModal(entity, values));
-        } else {
-            this.openModal(entity, values);
+        const name = String(values.name ?? '');
+        if (systemId !== '' && this.isInternal(systemId) && this.internalDataPending(name)) {
+            modal.busy(__('aaxis.ontology.entity_manager.loading_entity'));
+            this.ensureInternalData(name)
+                .then(error => {
+                    modal.rebuild(this.buildFields(values), values);
+                    if (error) {
+                        modal.showError(error);
+                    }
+                })
+                .finally(() => modal.busy(null));
         }
     }
 
-    private openModal(entity: EntityRecord | null, values: Record<string, any>): void {
+    private openModal(entity: EntityRecord | null, values: Record<string, any>): RecordFormModal {
         const modal = new RecordFormModal({
             title: entity
                 ? __('aaxis.ontology.entity_manager.edit_title')
@@ -320,6 +390,7 @@ class OntologyEntityComponent extends BaseComponent {
             onSubmit: vals => this.save(entity, vals)
         });
         modal.open();
+        return modal;
     }
 
     /**
@@ -351,7 +422,7 @@ class OntologyEntityComponent extends BaseComponent {
         const nameField: FormField = internal
             ? {
                 key: 'name', label: __('aaxis.ontology.entity.name.label'), type: 'select',
-                required: true, options: this.entityOptions(entityName), row: 'identity', width: '50%'
+                required: true, options: this.entityOptions(entityName, systemId), row: 'identity', width: '50%'
             }
             : {
                 key: 'name', label: __('aaxis.ontology.entity.name.label'), type: 'text',
@@ -365,6 +436,18 @@ class OntologyEntityComponent extends BaseComponent {
                 required: true, options: this.fieldOptions(entityName, values.attributes)
             }
             : {key: 'name', label: __('aaxis.ontology.entity_attribute.name.label'), type: 'text', required: true};
+        // An internal entity's unique attribute is one of the Oro entity's UNIQUE fields.
+        const uniqueField: FormField = internal
+            ? {
+                key: 'uniqueAttribute', label: __('aaxis.ontology.entity.unique_attribute.label'), type: 'select',
+                required: true, options: this.uniqueOptions(entityName, String(values.uniqueAttribute ?? '')),
+                row: 'settings', width: '50%'
+            }
+            : {
+                key: 'uniqueAttribute', label: __('aaxis.ontology.entity.unique_attribute.label'), type: 'text',
+                required: true, placeholder: __('aaxis.ontology.entity_manager.unique_attribute_placeholder'),
+                row: 'settings', width: '50%'
+            };
 
         // Row 1: System | Name (50/50). Row 2: Unique attribute | Enabled | Storage (50/15/35 —
         // the switch centers on the inputs' line). Then the attributes, whose ROWS alone scroll
@@ -385,11 +468,7 @@ class OntologyEntityComponent extends BaseComponent {
                 }
             },
             nameField,
-            {
-                key: 'uniqueAttribute', label: __('aaxis.ontology.entity.unique_attribute.label'), type: 'text',
-                required: true, placeholder: __('aaxis.ontology.entity_manager.unique_attribute_placeholder'),
-                row: 'settings', width: '50%'
-            },
+            uniqueField,
             {key: 'enabled', label: __('aaxis.ontology.entity.enabled.label'), type: 'boolean', row: 'settings', width: '15%'},
             {
                 key: 'storageMode', label: __('aaxis.ontology.entity.storage_mode.label'), type: 'select',
@@ -402,10 +481,33 @@ class OntologyEntityComponent extends BaseComponent {
                 type: 'collection',
                 fill: true,
                 addLabel: __('aaxis.ontology.entity_manager.add_attribute'),
+                // An internal entity's attributes MIRROR the Oro entity: shown, not edited — a row
+                // can only be removed (hidden from the ontology) — and refreshed from it.
+                ...(internal
+                    ? {
+                        readonly: true,
+                        hint: __('aaxis.ontology.entity_manager.internal_attributes_hint'),
+                        rowClass: (row: Record<string, any>) => (this.formAdded.has(String(row.name ?? '')) ? 'aaxis-rfm__collection-row--new' : null),
+                        reload: {
+                            label: __('aaxis.ontology.entity_manager.refresh_attributes'),
+                            load: (rows: Array<Record<string, any>>) => this.refreshAttributes(entityName, rows)
+                        }
+                    }
+                    : {}),
                 fields: [
                     attrNameField,
                     {key: 'datatype', label: __('aaxis.ontology.entity_attribute.datatype.label'), type: 'select', options: this.datatypes, width: '180px'},
-                    {key: 'required', label: __('aaxis.ontology.entity_attribute.required.label'), type: 'boolean', width: '110px'}
+                    {key: 'required', label: __('aaxis.ontology.entity_attribute.required.label'), type: 'boolean', width: '110px'},
+                    // An internal entity's attribute can be switched OFF: it stays listed but is
+                    // left out of every read (a relation reads as whole records, which can be big).
+                    // The unique id is always read.
+                    ...(internal
+                        ? [{
+                            key: 'enabled', label: __('aaxis.ontology.entity_attribute.enabled.label'), type: 'boolean' as const,
+                            width: '100px', editable: true, dimsRow: true,
+                            disabledWhen: (row: Record<string, any>) => String(row.name ?? '') === String(values.uniqueAttribute ?? '')
+                        }]
+                        : [])
                 ]
             }
         ];
@@ -430,78 +532,225 @@ class OntologyEntityComponent extends BaseComponent {
         const internal = systemId !== '' && this.isInternal(systemId);
 
         if (ctx.key === 'systemId') {
-            // System changed → re-shape the form (free text ↔ comboboxes).
+            // System changed → re-shape the form (free text ↔ the Oro entity's mirror).
             if (internal) {
-                this.ensureInternalData(String(values.name ?? ''))
-                    .then(() => ctx.api.rebuildFields(this.buildFields(ctx.api.values())));
+                this.loadInternal(ctx, __('aaxis.ontology.entity_manager.loading_entities'));
             } else {
                 ctx.api.rebuildFields(this.buildFields(values));
             }
         } else if (ctx.key === 'name' && internal) {
-            // Entity changed within an internal system → reload its fields for the attribute combobox.
-            this.ensureInternalData(String(values.name ?? ''))
-                .then(() => ctx.api.rebuildFields(this.buildFields(ctx.api.values())));
+            // Entity picked within an internal system → its attributes come from the Oro entity.
+            this.loadInternal(ctx, __('aaxis.ontology.entity_manager.loading_attributes'));
+        } else if (ctx.key === 'uniqueAttribute' && internal) {
+            // The unique id is always read: its row's Enabled switch turns on and locks.
+            const unique = String(values.uniqueAttribute ?? '');
+            const attributes = (values.attributes || []).map((row: Record<string, any>) => (
+                String(row.name ?? '') === unique ? {...row, enabled: true} : row
+            ));
+            ctx.api.rebuildFields(this.buildFields({...values, attributes}), {attributes});
         }
+    }
+
+    /**
+     * Reads what the internal form needs (the Oro entity list, the picked entity's fields) — the
+     * form saying what it waits for when that takes a request — then mirrors the entity. A failed
+     * read is told in the form's error box (and retried on the next pick).
+     */
+    private loadInternal(ctx: FieldChangeContext, message: string): void {
+        const name = String(ctx.api.values().name ?? '');
+        const pending = this.internalDataPending(name);
+        if (pending) {
+            ctx.api.busy(message);
+        }
+        this.ensureInternalData(name)
+            .then(error => {
+                this.mirrorOroEntity(ctx);
+                ctx.api.showError(error || '');
+            })
+            .finally(() => {
+                if (pending) {
+                    ctx.api.busy(null);
+                }
+            });
+    }
+
+    /** Whether {@see ensureInternalData} will have to ask the server (so the form shows it waits). */
+    private internalDataPending(entityName: string): boolean {
+        if (this.oroEntities === null) {
+            return true;
+        }
+        return entityName !== '' && this.oroEntities.some(e => e.value === entityName) && !this.oroDefinitions[entityName];
+    }
+
+    /**
+     * Fills an internal entity's form from the picked Oro entity: EVERY readable field becomes an
+     * attribute (the user may remove some), and the unique attribute defaults to its first unique
+     * field (the identifier) unless the current one is unique too. No Oro entity picked yet: no
+     * attributes.
+     */
+    private mirrorOroEntity(ctx: FieldChangeContext): void {
+        const values = ctx.api.values();
+        const definition = this.oroDefinitions[String(values.name ?? '')];
+        const rows = definition ? definition.readable.map(field => this.attributeRow(field)) : [];
+        this.formKnown = new Set(rows.map(row => row.name));
+        this.formAdded = new Set();
+        const unique = definition?.unique || [];
+        const current = String(values.uniqueAttribute ?? '');
+        const uniqueAttribute = unique.includes(current) ? current : (unique[0] || '');
+        ctx.api.rebuildFields(this.buildFields({...values, uniqueAttribute, attributes: rows}), {uniqueAttribute, attributes: rows});
+    }
+
+    /** An Oro field as a mirrored attribute row (its datatype mapped; required only for the unique id, server-side). */
+    private attributeRow(field: OroField): AttributeRow {
+        return {name: field.value, datatype: field.datatype, required: false, enabled: true};
+    }
+
+    /**
+     * The attribute list's Refresh: re-reads the Oro entity, keeps the rows whose field still
+     * exists (datatype as the entity says now), drops the others, and appends the readable fields
+     * this form has not decided on yet — fields the user removed stay out. The new ones are
+     * highlighted until the form is submitted, and the result is told beside the button.
+     */
+    private refreshAttributes(entityClass: string, rows: Array<Record<string, any>>): Promise<ReloadResult> {
+        if (!entityClass) {
+            return Promise.resolve({rows});
+        }
+        return this.ensureOroDefinition(entityClass, true).then(definition => {
+            if (definition === null) {
+                throw new Error(__('aaxis.ontology.entity_manager.refresh_attributes_error'));
+            }
+            const byName = new Map(definition.readable.map(field => [field.value, field]));
+            const known = this.formKnown || new Set<string>();
+            const kept: Array<Record<string, any>> = rows
+                .filter(row => byName.has(String(row.name)))
+                .map(row => ({...row, datatype: byName.get(String(row.name))!.datatype}));
+            const keptNames = new Set(kept.map(row => String(row.name)));
+            const added = definition.readable
+                .filter(field => !known.has(field.value) && !keptNames.has(field.value))
+                .map(field => this.attributeRow(field));
+            this.formKnown = new Set(byName.keys());
+            added.forEach(row => this.formAdded.add(row.name));
+            const removed = rows.length - kept.length;
+            const parts = [added.length
+                ? __('aaxis.ontology.entity_manager.refresh_found', {count: String(added.length)})
+                : __('aaxis.ontology.entity_manager.refresh_none')];
+            if (removed > 0) {
+                parts.push(__('aaxis.ontology.entity_manager.refresh_removed', {count: String(removed)}));
+            }
+            return {rows: [...kept, ...added], message: parts.join(' ')};
+        });
     }
 
     private isInternal(systemId: string): boolean {
         return this.systemExternalById[systemId] === false;
     }
 
-    /** Loads the data needed to render the internal-system comboboxes: the entity list and (when an
-     *  entity is selected) its fields. */
-    private ensureInternalData(entityName: string): Promise<void> {
-        return this.ensureOroEntities().then(() => {
-            if (entityName && (this.oroEntities || []).some(e => e.value === entityName)) {
-                return this.ensureOroFields(entityName);
+    /**
+     * Loads the data needed to render the internal-system comboboxes: the entity list and (when an
+     * entity is selected) its fields. Resolves the message to show when a read failed, else null.
+     */
+    private ensureInternalData(entityName: string): Promise<string | null> {
+        return this.ensureOroEntities().then(ok => {
+            if (!ok) {
+                return __('aaxis.ontology.entity_manager.oro_entities_load_error');
             }
-            return undefined;
+            if (entityName && (this.oroEntities || []).some(e => e.value === entityName)) {
+                return this.ensureOroDefinition(entityName)
+                    .then(definition => (definition === null ? __('aaxis.ontology.entity_manager.oro_fields_load_error') : null));
+            }
+            return null;
         });
     }
 
-    private ensureOroEntities(): Promise<void> {
+    /** The OroCommerce entity list, read once; a failed read is NOT cached (the next pick retries). */
+    private ensureOroEntities(): Promise<boolean> {
         if (this.oroEntities !== null) {
-            return Promise.resolve();
+            return Promise.resolve(true);
         }
         return fetch(routing.generate('aaxis_ontology_entity_oro_entities'), {credentials: 'same-origin'})
-            .then(r => r.json())
+            .then(r => {
+                if (!r.ok) {
+                    throw new Error('HTTP ' + r.status);
+                }
+                return r.json();
+            })
             .then((data: {entities: SelectOption[]}) => {
                 this.oroEntities = data.entities || [];
+                return true;
             })
-            .catch(() => {
-                this.oroEntities = [];
-            });
+            .catch(() => false);
     }
 
-    private ensureOroFields(entityClass: string): Promise<void> {
-        if (this.oroFieldsByEntity[entityClass]) {
-            return Promise.resolve();
+    /**
+     * What an Oro entity offers, cached per class; `fresh` reads it again (the Refresh button). A
+     * failed read is not cached: it resolves null (and a cached one stays as it was).
+     */
+    private ensureOroDefinition(entityClass: string, fresh = false): Promise<OroDefinition | null> {
+        if (!fresh && this.oroDefinitions[entityClass]) {
+            return Promise.resolve(this.oroDefinitions[entityClass]);
         }
         return fetch(routing.generate('aaxis_ontology_entity_oro_fields', {entity: entityClass}), {credentials: 'same-origin'})
-            .then(r => r.json())
-            .then((data: {fields: OroField[]}) => {
-                this.oroFieldsByEntity[entityClass] = data.fields || [];
+            .then(r => {
+                if (!r.ok) {
+                    throw new Error('HTTP ' + r.status);
+                }
+                return r.json();
             })
-            .catch(() => {
-                this.oroFieldsByEntity[entityClass] = [];
-            });
+            .then((data: Partial<OroDefinition>) => {
+                const definition: OroDefinition = {
+                    fields: data.fields || [], readable: data.readable || [], unique: data.unique || [], modified: !!data.modified
+                };
+                this.oroDefinitions[entityClass] = definition;
+                return definition;
+            })
+            .catch(() => null);
     }
 
-    /** Options for the internal entity Name combobox (plus a placeholder; preserves an unknown current value). */
-    private entityOptions(current: string): SelectOption[] {
+    /**
+     * Options for the internal entity Name combobox: the Oro entities this system does not have
+     * yet (the edited entity's own one stays), a placeholder, and an unknown current value kept.
+     */
+    private entityOptions(current: string, systemId: string): SelectOption[] {
+        const taken = new Set(this.records
+            .filter(r => r.id !== this.formEntityId && String(r.systemId ?? '') === systemId)
+            .map(r => r.name));
         const options: SelectOption[] = [{value: '', label: __('aaxis.ontology.entity_manager.entity_select_placeholder')}];
-        (this.oroEntities || []).forEach(e => options.push(e));
+        (this.oroEntities || []).forEach(e => {
+            if (!taken.has(e.value) || e.value === current) {
+                options.push(e);
+            }
+        });
         if (current && !options.some(o => o.value === current)) {
             options.push({value: current, label: current});
         }
         return options;
     }
 
-    /** Options for an internal attribute Name combobox: the entity's fields, plus any existing
-     *  attribute names not (any longer) present in the model. */
+    /** An Oro field as an option: "Label (name)", or the bare name when Oro gives no other label. */
+    private static fieldLabel(field: OroField): string {
+        return field.label && field.label !== field.value ? `${field.label} (${field.value})` : field.value;
+    }
+
+    /**
+     * Options for the internal entity's Unique attribute: its unique fields (labelled), a current
+     * value that is not one of them kept (entities saved before the rule), and a placeholder.
+     */
+    private uniqueOptions(entityName: string, current: string): SelectOption[] {
+        const definition = this.oroDefinitions[entityName];
+        const labels = new Map((definition?.fields || []).map(field => [field.value, OntologyEntityComponent.fieldLabel(field)]));
+        const options: SelectOption[] = [{value: '', label: __('aaxis.ontology.entity_manager.unique_attribute_choose')}];
+        (definition?.unique || []).forEach(name => options.push({value: name, label: labels.get(name) || name}));
+        if (current && !options.some(o => o.value === current)) {
+            options.push({value: current, label: current});
+        }
+        return options;
+    }
+
+    /** Options for an internal attribute Name (shown read-only): the entity's fields, plus any
+     *  existing attribute names not (any longer) present in the model. */
     private fieldOptions(entityName: string, attributes: any): SelectOption[] {
         const options: SelectOption[] = [{value: '', label: __('aaxis.ontology.entity_manager.field_select_placeholder')}];
-        (this.oroFieldsByEntity[entityName] || []).forEach(f => options.push({value: f.value, label: f.label}));
+        (this.oroDefinitions[entityName]?.fields || []).forEach(f => options.push({value: f.value, label: OntologyEntityComponent.fieldLabel(f)}));
         (Array.isArray(attributes) ? attributes : []).forEach((a: any) => {
             const name = String(a?.name || '');
             if (name && !options.some(o => o.value === name)) {
@@ -512,7 +761,7 @@ class OntologyEntityComponent extends BaseComponent {
     }
 
     private datatypeForField(entityName: string, fieldName: string): string | null {
-        const field = (this.oroFieldsByEntity[entityName] || []).find(f => f.value === fieldName);
+        const field = (this.oroDefinitions[entityName]?.fields || []).find(f => f.value === fieldName);
         return field ? field.datatype : null;
     }
 
@@ -523,9 +772,28 @@ class OntologyEntityComponent extends BaseComponent {
             return Promise.reject(new Error(__('aaxis.ontology.entity_manager.unique_attribute_no_dots')));
         }
 
+        // Names are unique per system: refuse a taken one at once (the server refuses it too).
+        const systemNumber = values.systemId ? Number(values.systemId) : null;
+        const name = String(values.name ?? '').trim();
+        if (this.records.some(r => r.id !== entity?.id && (r.systemId ?? null) === systemNumber && r.name === name)) {
+            return Promise.reject(new Error(__('aaxis.ontology.entity_manager.name_taken')));
+        }
+
         const url = entity === null
             ? routing.generate('aaxis_ontology_entity_api_create')
             : routing.generate('aaxis_ontology_entity_api_update', {id: entity.id});
+
+        // An internal entity hides the fields it decided on that are no longer rows, and its
+        // attributes can be switched off (external ones are always on).
+        const internal = this.isInternal(String(values.systemId ?? ''));
+        const attributes = (values.attributes || []).map((a: any) => ({
+            name: a.name,
+            datatype: a.datatype || 'undefined',
+            required: !!a.required,
+            enabled: internal ? a.enabled !== false : true
+        }));
+        const rowNames = new Set(attributes.map((a: AttributeRow) => a.name));
+        const hiddenAttributes = internal ? Array.from(this.formKnown || []).filter(name => !rowNames.has(name)) : [];
 
         return apiFetch(url, entity === null ? 'POST' : 'PUT', {
             name: values.name,
@@ -533,11 +801,8 @@ class OntologyEntityComponent extends BaseComponent {
             uniqueAttribute: values.uniqueAttribute,
             enabled: !!values.enabled,
             storageMode: values.storageMode || 'default',
-            attributes: (values.attributes || []).map((a: any) => ({
-                name: a.name,
-                datatype: a.datatype || 'undefined',
-                required: !!a.required
-            }))
+            attributes,
+            hiddenAttributes
         }).then(res => {
             if (!res.ok || !res.data?.success) {
                 throw new Error(res.data?.message || __('aaxis.ontology.entity_manager.save_error'));
@@ -582,7 +847,9 @@ class OntologyEntityComponent extends BaseComponent {
 
         $cancel.on('click', () => dialog.close());
         $confirm.on('click', () => {
-            $confirm.prop('disabled', true);
+            // The delete goes to the server: the button says so until it answers.
+            $confirm.prop('disabled', true).attr('aria-busy', 'true')
+                .prepend($('<span/>', {'class': 'fa fa-spinner fa-spin aaxis-ontology-confirm__spinner', 'aria-hidden': 'true'}));
             this.doDelete(entity, () => dialog.close());
         });
     }

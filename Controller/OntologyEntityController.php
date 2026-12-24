@@ -9,11 +9,14 @@ use Aaxis\Bundle\OntologyBundle\Entity\OntologyData;
 use Aaxis\Bundle\OntologyBundle\Entity\OntologyEntity;
 use Aaxis\Bundle\OntologyBundle\Entity\OntologyEntityAttribute;
 use Aaxis\Bundle\OntologyBundle\Entity\OntologySystem;
+use Aaxis\Bundle\OntologyBundle\Exception\OntologyApiException;
 use Aaxis\Bundle\OntologyBundle\Manager\BucketEntityDataStore;
 use Aaxis\Bundle\OntologyBundle\Manager\DwlOutputFormatter;
 use Aaxis\Bundle\OntologyBundle\Manager\DwlScriptGuard;
 use Aaxis\Bundle\OntologyBundle\Manager\EntityPayloadReader;
 use Aaxis\Bundle\OntologyBundle\Manager\EntityRecordEraser;
+use Aaxis\Bundle\OntologyBundle\Manager\EntityRecordExporter;
+use Aaxis\Bundle\OntologyBundle\Manager\OroEntityDefinition;
 use Aaxis\Bundle\OntologyBundle\Manager\OroEntityReader;
 use Aaxis\Bundle\OntologyBundle\Manager\RecordFilter;
 use Doctrine\Persistence\ManagerRegistry;
@@ -23,8 +26,11 @@ use Oro\Bundle\SecurityBundle\Attribute\Acl;
 use Oro\Bundle\SecurityBundle\Attribute\AclAncestor;
 use Oro\Bundle\SecurityBundle\Attribute\CsrfProtection;
 use Symfony\Bridge\Twig\Attribute\Template;
+use Symfony\Component\HttpFoundation\HeaderUtils;
 use Symfony\Component\HttpFoundation\JsonResponse;
 use Symfony\Component\HttpFoundation\Request;
+use Symfony\Component\HttpFoundation\Response;
+use Symfony\Component\HttpFoundation\StreamedResponse;
 use Symfony\Component\Routing\Attribute\Route;
 use Symfony\Contracts\Translation\TranslatorInterface;
 
@@ -92,9 +98,10 @@ class OntologyEntityController extends AbstractOntologyController
     }
 
     /**
-     * Lists the fields of an OroCommerce entity (by class name, `?entity=`), each with a value
-     * (field name), label and the mapped ontology datatype. Used to constrain attribute names (and
-     * pre-fill datatypes) when the selected system is internal.
+     * What an OroCommerce entity (by class name, `?entity=`) offers an internal-system entity
+     * ({@see OroEntityDefinition}): `fields` — every field (value = name, label, mapped datatype);
+     * `readable` — the ones a record carries, which the attribute list mirrors; `unique` — the
+     * fields the unique attribute may be; `modified` — whether records keep a modification time.
      */
     #[Route(path: '/entities/api/oro-fields', name: 'aaxis_ontology_entity_oro_fields', options: ['expose' => true], methods: ['GET'])]
     #[AclAncestor('aaxis_ontology_entity_view')]
@@ -102,10 +109,16 @@ class OntologyEntityController extends AbstractOntologyController
     {
         $entityClass = trim((string) $request->query->get('entity', ''));
         if ($entityClass === '') {
-            return new JsonResponse(['fields' => []]);
+            return new JsonResponse(['fields' => [], 'readable' => [], 'unique' => [], 'modified' => false]);
         }
+        $definition = $this->definition();
 
-        return new JsonResponse(['fields' => $this->oroFieldOptions($entityClass)]);
+        return new JsonResponse([
+            'fields' => $definition->fieldOptions($entityClass),
+            'readable' => $definition->readableFields($entityClass),
+            'unique' => $definition->uniqueFields($entityClass),
+            'modified' => $definition->hasModifiedField($entityClass),
+        ]);
     }
 
     #[Route(path: '/entities/api', name: 'aaxis_ontology_entity_api_create', options: ['expose' => true], methods: ['POST'])]
@@ -333,6 +346,127 @@ class OntologyEntityController extends AbstractOntologyController
         return $this->isGranted('VIEW', 'entity:' . OntologyData::class);
     }
 
+    /**
+     * Export…: how many records an export of this entity would write — all of them, the `limit`
+     * most recently changed, or those changed after `since` (ISO date-time).
+     */
+    #[Route(
+        path: '/entities/api/{id}/export/count',
+        name: 'aaxis_ontology_entity_export_count',
+        requirements: ['id' => '\\d+'],
+        options: ['expose' => true],
+        methods: ['GET']
+    )]
+    #[AclAncestor('aaxis_ontology_entity_view')]
+    public function exportCountAction(OntologyEntity $entity, Request $request): JsonResponse
+    {
+        if (!$this->canReadRecordContent()) {
+            return new JsonResponse(['success' => false, 'message' => self::ACCESS_DENIED], 403);
+        }
+        try {
+            $filter = EntityRecordExporter::parseFilter($request->query->get('limit'), $request->query->get('since'));
+            $total = $this->exporter()->count($entity, $filter['limit'], $filter['since']);
+        } catch (\InvalidArgumentException|OntologyApiException $e) {
+            return new JsonResponse(['success' => false, 'message' => $e->getMessage()], 422);
+        }
+
+        return new JsonResponse(['success' => true, 'total' => $total]);
+    }
+
+    /**
+     * Export…: STREAMS the entity's records as a file ({@see EntityRecordExporter}). JSON body:
+     * `{attributes: [names], format: json|csv|xlsx, limit?, since?}` — the unique attribute is
+     * always written first, and at least one other attribute is needed. A refused selection
+     * answers 422 before anything is streamed.
+     */
+    #[Route(
+        path: '/entities/api/{id}/export',
+        name: 'aaxis_ontology_entity_export',
+        requirements: ['id' => '\\d+'],
+        options: ['expose' => true],
+        methods: ['POST']
+    )]
+    #[AclAncestor('aaxis_ontology_entity_view')]
+    #[CsrfProtection]
+    public function exportAction(OntologyEntity $entity, Request $request): Response
+    {
+        if (!$this->canReadRecordContent()) {
+            return new JsonResponse(['success' => false, 'message' => self::ACCESS_DENIED], 403);
+        }
+        $input = json_decode($request->getContent(), true);
+        try {
+            $selection = EntityRecordExporter::parseSelection(
+                \is_array($input) ? $input : [],
+                (string) $entity->getUniqueAttribute(),
+                $this->knownAttributes($entity)
+            );
+            if ($selection['since'] !== null && !$this->modifiable($entity)) {
+                throw new \InvalidArgumentException('This entity keeps no modification time to filter on.');
+            }
+        } catch (\InvalidArgumentException|OntologyApiException $e) {
+            return new JsonResponse(['success' => false, 'message' => $e->getMessage()], 422);
+        }
+        [$mime, $extension] = EntityRecordExporter::FORMATS[$selection['format']];
+        $exporter = $this->exporter();
+        $response = new StreamedResponse(static function () use ($exporter, $entity, $selection): void {
+            set_time_limit(0);
+            $out = fopen('php://output', 'wb');
+            if ($out !== false) {
+                $exporter->write($entity, $selection, $out);
+                fclose($out);
+            }
+        });
+        $response->headers->set('Content-Type', $mime);
+        // The name is plain ASCII already (exportFileName), so it is its own fallback.
+        $response->headers->set('Content-Disposition', HeaderUtils::makeDisposition(
+            HeaderUtils::DISPOSITION_ATTACHMENT,
+            $this->exportFileName($entity, $extension)
+        ));
+        $response->headers->set('Cache-Control', 'no-store');
+        // Let nginx pass the file on as it is written instead of buffering all of it.
+        $response->headers->set('X-Accel-Buffering', 'no');
+
+        return $response;
+    }
+
+    /** `<entity>_<UTC time>.<ext>`: an Oro class by its short name, unsafe characters as `_`. */
+    private function exportFileName(OntologyEntity $entity, string $extension): string
+    {
+        $name = (string) $entity->getName();
+        $short = substr($name, (int) strrpos('\\' . $name, '\\'));
+        $safe = trim((string) preg_replace('/[^A-Za-z0-9._-]+/', '_', $short), '_') ?: 'records';
+
+        return sprintf('%s_%s.%s', $safe, gmdate('Ymd-His'), $extension);
+    }
+
+    /** What an export may write: what a read of the entity can address ({@see readerAttributes()}). */
+    private function knownAttributes(OntologyEntity $entity): array
+    {
+        $attributes = array_map(
+            static fn (OntologyEntityAttribute $attribute): array => ['name' => $attribute->getName(), 'datatype' => $attribute->getDatatype(), 'required' => $attribute->isRequired(), 'enabled' => $attribute->isEnabled()],
+            $entity->getAttributes()->toArray()
+        );
+
+        return $this->readerAttributes($entity, $attributes);
+    }
+
+    /** Whether the entity's records can be filtered by when they last changed. */
+    private function modifiable(OntologyEntity $entity): bool
+    {
+        $system = $entity->getSystem();
+
+        return $system === null || $system->isExternal() || $this->definition()->hasModifiedField((string) $entity->getName());
+    }
+
+    private function exporter(): EntityRecordExporter
+    {
+        return new EntityRecordExporter(
+            $this->registry()->getConnection(),
+            $this->container->get(BucketEntityDataStore::class),
+            $this->container->get(OroEntityReader::class)
+        );
+    }
+
     /** Number of records available to a playground run (single source of truth for both endpoints). */
     private function dwlPayloadTotal(OntologyEntity $entity): int
     {
@@ -381,6 +515,8 @@ class OntologyEntityController extends AbstractOntologyController
         $entity->setUniqueAttribute($uniqueAttribute);
         $entity->setEnabled((bool) ($payload['enabled'] ?? true));
         $entity->setStorageMode($storageMode);
+        // Only an internal entity's attribute list mirrors something fields can be hidden from.
+        $entity->setHiddenAttributes(!$system->isExternal() && \is_array($payload['hiddenAttributes'] ?? null) ? $payload['hiddenAttributes'] : []);
 
         $this->syncAttributes($entity, $attributeRows);
 
@@ -424,8 +560,9 @@ class OntologyEntityController extends AbstractOntologyController
                 && !$this->container->get(BucketEntityDataStore::class)->isEnabled()
                 => $this->trans('aaxis.ontology.entity_manager.storage_mode_bucket_unavailable'),
             // Internal systems mirror the real OroCommerce model: the entity must be a known
-            // OroCommerce entity (name = its class) and every attribute one of its fields.
-            default => $system->isExternal() ? null : $this->validateInternalEntity($name, $attributeRows),
+            // OroCommerce entity (name = its class), every attribute one of its fields and the
+            // unique attribute one of its unique fields.
+            default => $system->isExternal() ? null : $this->validateInternalEntity($entity, $name, $uniqueAttribute, $attributeRows),
         };
 
         return $message !== null
@@ -454,6 +591,8 @@ class OntologyEntityController extends AbstractOntologyController
         }
 
         $uniqueAttribute = (string) $entity->getUniqueAttribute();
+        // Only an internal entity's attributes can be switched off (left out of its reads).
+        $internal = $entity->getSystem() !== null && !$entity->getSystem()->isExternal();
 
         foreach ($rows as $row) {
             $name = trim((string) ($row['name'] ?? ''));
@@ -467,11 +606,14 @@ class OntologyEntityController extends AbstractOntologyController
 
             // The attribute used as the entity's unique id is always required; it cannot be unmarked.
             $required = (bool) ($row['required'] ?? false) || ($name === $uniqueAttribute);
+            // ...and always read: a record without its unique id could not be addressed.
+            $enabled = !$internal || $name === $uniqueAttribute || ($row['enabled'] ?? true) !== false;
 
             $attribute = new OntologyEntityAttribute();
             $attribute->setName($name);
             $attribute->setDatatype($datatype);
             $attribute->setRequired($required);
+            $attribute->setEnabled($enabled);
             $entity->addAttribute($attribute);
         }
     }
@@ -489,6 +631,7 @@ class OntologyEntityController extends AbstractOntologyController
                 'name' => $attribute->getName(),
                 'datatype' => $attribute->getDatatype(),
                 'required' => $attribute->isRequired(),
+                'enabled' => $attribute->isEnabled(),
             ];
         }
 
@@ -507,6 +650,11 @@ class OntologyEntityController extends AbstractOntologyController
             'uniqueAttribute' => $entity->getUniqueAttribute(),
             'enabled' => $entity->isEnabled(),
             'storageMode' => $entity->getStorageMode(),
+            // Internal entities: the Oro fields removed from the mirrored attribute list.
+            'hiddenAttributes' => $entity->getHiddenAttributes(),
+            // Whether records can be filtered by when they last changed (Export…): always for the
+            // ontology's own records, only when the Oro entity keeps an updatedAt otherwise.
+            'canFilterModified' => $this->modifiable($entity),
             'systemId' => $system?->getId(),
             'systemName' => $system?->getName(),
             'attributeCount' => \count($attributes),
@@ -525,7 +673,7 @@ class OntologyEntityController extends AbstractOntologyController
     }
 
     /**
-     * @param array<int, array{name: ?string, datatype: ?string, required: bool}> $attributes
+     * @param array<int, array{name: ?string, datatype: ?string, required: bool, enabled: bool}> $attributes
      *
      * @return array<int, string>
      */
@@ -558,32 +706,6 @@ class OntologyEntityController extends AbstractOntologyController
             ],
             OntologyEntityAttribute::TYPES
         );
-    }
-
-    /**
-     * Builds the selectable field options of an OroCommerce entity (by class name): value = field
-     * name, label = field label, datatype = the field's Oro type mapped to an ontology datatype.
-     *
-     * @return array<int, array{value: string, label: string, datatype: string}>
-     */
-    private function oroFieldOptions(string $entityClass): array
-    {
-        $options = [];
-        $fields = $this->entityFieldProvider()->getEntityFields(
-            $entityClass,
-            EntityFieldProvider::OPTION_WITH_RELATIONS
-                | EntityFieldProvider::OPTION_APPLY_EXCLUSIONS
-                | EntityFieldProvider::OPTION_TRANSLATE
-        );
-        foreach ($fields as $field) {
-            $options[] = [
-                'value' => (string) $field['name'],
-                'label' => (string) ($field['label'] ?? $field['name']),
-                'datatype' => $this->mapOroTypeToDatatype((string) ($field['type'] ?? '')),
-            ];
-        }
-
-        return $options;
     }
 
     /**
@@ -635,14 +757,16 @@ class OntologyEntityController extends AbstractOntologyController
 
     /**
      * Validates an entity destined for an internal system. Returns an error message, or null when
-     * valid: the name must be a known OroCommerce entity (class) and every attribute must be one of
-     * that entity's fields.
+     * valid: the name must be a known OroCommerce entity (class), every attribute one of that
+     * entity's fields, and the unique attribute one of its UNIQUE fields — a value it already had
+     * may stay (entities saved before that rule existed).
      *
      * @param array<int, array<string, mixed>> $attributeRows
      */
-    private function validateInternalEntity(string $entityClass, array $attributeRows): ?string
+    private function validateInternalEntity(OntologyEntity $entity, string $entityClass, string $uniqueAttribute, array $attributeRows): ?string
     {
-        $fieldOptions = $this->oroFieldOptions($entityClass);
+        $definition = $this->definition();
+        $fieldOptions = $definition->fieldOptions($entityClass);
         if ($fieldOptions === []) {
             return $this->trans('aaxis.ontology.entity_manager.entity_not_oro');
         }
@@ -657,22 +781,12 @@ class OntologyEntityController extends AbstractOntologyController
             return $this->trans('aaxis.ontology.entity_manager.attribute_not_oro_field', ['{{ name }}' => $attrName]);
         }
 
-        return null;
-    }
+        $kept = $entity->getId() !== null && $entity->getName() === $entityClass && $entity->getUniqueAttribute() === $uniqueAttribute;
+        if (!$kept && !\in_array($uniqueAttribute, $definition->uniqueFields($entityClass), true)) {
+            return $this->trans('aaxis.ontology.entity_manager.unique_attribute_not_unique', ['{{ name }}' => $uniqueAttribute]);
+        }
 
-    /** Maps an OroCommerce field type to the closest ontology attribute datatype. */
-    private function mapOroTypeToDatatype(string $type): string
-    {
-        return match ($type) {
-            'boolean' => OntologyEntityAttribute::TYPE_BOOLEAN,
-            'integer', 'smallint', 'bigint', 'float', 'decimal', 'money', 'percent' => OntologyEntityAttribute::TYPE_NUMBER,
-            'string', 'text' => OntologyEntityAttribute::TYPE_TEXT,
-            'date' => OntologyEntityAttribute::TYPE_DATE,
-            'time' => OntologyEntityAttribute::TYPE_TIME,
-            'datetime', 'datetimetz' => OntologyEntityAttribute::TYPE_DATETIME,
-            'array', 'simple_array', 'json', 'json_array', 'object' => OntologyEntityAttribute::TYPE_OBJECT,
-            default => OntologyEntityAttribute::TYPE_UNDEFINED,
-        };
+        return null;
     }
 
     private function oroEntityLabel(string $entityClass): ?string
@@ -685,6 +799,11 @@ class OntologyEntityController extends AbstractOntologyController
         } catch (\Throwable) {
             return null;
         }
+    }
+
+    private function definition(): OroEntityDefinition
+    {
+        return new OroEntityDefinition($this->registry(), $this->entityFieldProvider());
     }
 
     private function entityProvider(): EntityProvider

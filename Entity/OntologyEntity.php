@@ -64,6 +64,16 @@ class OntologyEntity
     private string $storageMode = self::STORAGE_DEFAULT;
 
     /**
+     * INTERNAL-system entities only (v1_23): the Oro fields the user REMOVED from the attribute
+     * list, which mirrors the Oro entity — remembered so the form's Refresh adds the fields that
+     * are new to the entity without bringing these back.
+     *
+     * @var list<string>
+     */
+    #[ORM\Column(name: 'hidden_attributes', type: Types::JSON, options: ['jsonb' => true])]
+    private array $hiddenAttributes = [];
+
+    /**
      * @var Collection<int, OntologyEntityAttribute>
      */
     #[ORM\OneToMany(
@@ -138,6 +148,31 @@ class OntologyEntity
             throw new \InvalidArgumentException(sprintf('Unknown storage mode "%s".', $storageMode));
         }
         $this->storageMode = $storageMode;
+
+        return $this;
+    }
+
+    /** @return list<string> */
+    public function getHiddenAttributes(): array
+    {
+        return $this->hiddenAttributes;
+    }
+
+    /**
+     * Keeps the distinct non-empty names, in order.
+     *
+     * @param array<int, mixed> $names
+     */
+    public function setHiddenAttributes(array $names): self
+    {
+        $clean = [];
+        foreach ($names as $name) {
+            $name = \is_scalar($name) ? trim((string) $name) : '';
+            if ($name !== '' && !\in_array($name, $clean, true)) {
+                $clean[] = $name;
+            }
+        }
+        $this->hiddenAttributes = $clean;
 
         return $this;
     }

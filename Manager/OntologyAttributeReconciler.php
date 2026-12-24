@@ -136,8 +136,8 @@ class OntologyAttributeReconciler
             }
 
             $declared = $existing[$path] ?? null;
-            if ($declared !== null && $declared->getDatatype() === OntologyEntityAttribute::TYPE_OBJECT) {
-                // Pre-declared object: keep it as one attribute, don't expand its nested keys.
+            if ($declared !== null && \in_array($declared->getDatatype(), [OntologyEntityAttribute::TYPE_OBJECT, OntologyEntityAttribute::TYPE_ARRAY], true)) {
+                // Pre-declared object or array: keep it as one attribute, don't expand what is inside.
                 continue;
             }
 
@@ -218,6 +218,7 @@ class OntologyAttributeReconciler
             OntologyEntityAttribute::TYPE_TIME,
             OntologyEntityAttribute::TYPE_DATETIME => \is_string($value),
             OntologyEntityAttribute::TYPE_OBJECT => \is_array($value),
+            OntologyEntityAttribute::TYPE_ARRAY => \is_array($value) && array_is_list($value),
             default => true,
         };
     }

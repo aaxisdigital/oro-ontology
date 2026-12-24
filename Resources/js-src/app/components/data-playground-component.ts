@@ -161,6 +161,8 @@ class DataPlaygroundComponent extends BaseComponent {
     private saving!: boolean;
     /** The input whose dropdown is open. */
     private menuIndex!: number | null;
+    /** The dropdown's System filter ('' = every system); kept while the page is open. */
+    private menuSystem!: string;
     private $menu!: any;
     private onBeforeUnload!: (e: any) => any;
     private onOpenLinkBefore!: (e: any) => void;
@@ -178,6 +180,7 @@ class DataPlaygroundComponent extends BaseComponent {
         this.running = false;
         this.saving = false;
         this.menuIndex = null;
+        this.menuSystem = '';
         this.$menu = null;
         this.draft = this.newDraft();
         this.baseline = '';
@@ -578,10 +581,25 @@ class DataPlaygroundComponent extends BaseComponent {
             type: 'text', 'class': 'form-control aaxis-dwl-pg__menu-filter', 'data-role': 'input-filter',
             placeholder: t('input_filter_placeholder'), 'aria-label': t('input_filter_placeholder'), autocomplete: 'off'
         });
+        // Optional: narrows the entity list to one system (no-uniform keeps the native select).
+        const systems = this.systemNames();
+        const $system = $('<select/>', {
+            'class': 'form-control no-uniform aaxis-dwl-pg__menu-system', 'data-role': 'input-system', 'aria-label': t('input_system')
+        }).append($('<option/>', {value: '', text: t('input_system_all')}));
+        systems.forEach(name => $system.append($('<option/>', {value: name, text: name})));
+        // A system that no longer has entities falls back to all of them.
+        this.menuSystem = systems.includes(this.menuSystem) ? this.menuSystem : '';
+        $system.val(this.menuSystem);
+        $system.on('change', () => {
+            this.menuSystem = String($system.val() || '');
+            this.renderMenuList();
+        });
         this.$menu.append(
             $('<label/>', {'class': 'aaxis-dwl-pg__menu-label', text: t('input_variable')}),
             $name,
             $('<div/>', {'class': 'aaxis-dwl-pg__menu-hint', 'data-role': 'input-hint'}),
+            $('<label/>', {'class': 'aaxis-dwl-pg__menu-label', text: t('input_system')}),
+            $system,
             $('<label/>', {'class': 'aaxis-dwl-pg__menu-label', text: t('input_entity')}),
             $filter,
             $('<div/>', {'class': 'aaxis-dwl-pg__menu-list', 'data-role': 'input-entities', role: 'listbox'}),
@@ -667,8 +685,8 @@ class DataPlaygroundComponent extends BaseComponent {
         const $list = this.$menu.find('[data-role="input-entities"]').empty();
         const query = String(this.$menu.find('[data-role="input-filter"]').val() || '').trim().toLowerCase();
         const picked = this.draft.inputs[this.menuIndex].entityId;
-        const matches = this.entities.filter(entity => query === ''
-            || entity.name.toLowerCase().includes(query) || (entity.system || '').toLowerCase().includes(query));
+        const matches = this.entities.filter(entity => (this.menuSystem === '' || entity.system === this.menuSystem)
+            && (query === '' || entity.name.toLowerCase().includes(query) || (entity.system || '').toLowerCase().includes(query)));
         let system: string | null | undefined;
         matches.forEach(entity => {
             if (entity.system !== system) {
@@ -684,6 +702,13 @@ class DataPlaygroundComponent extends BaseComponent {
         if (!matches.length) {
             $list.append($('<p/>', {'class': 'aaxis-dwl-pg__empty', text: t('input_none')}));
         }
+    }
+
+    /** The systems the entities belong to, in name order (the dropdown's System filter). */
+    private systemNames(): string[] {
+        const names = new Set(this.entities.map(entity => entity.system || '').filter(name => name !== ''));
+
+        return Array.from(names).sort((a, b) => a.localeCompare(b));
     }
 
     /** The chips: `variable ← entity · records` (red while the input cannot run), then "Add input". */
